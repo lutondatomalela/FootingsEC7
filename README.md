@@ -1,33 +1,37 @@
 # FootingsEC7
 
-Aplicação Python para análise e dimensionamento de fundações superficiais e conjuntos **sapata + viga de equilíbrio + sapata**, com base nas normas NP EN 1997-1 (EC7) e NP EN 1992-1-1 (EC2).
+Aplicação de engenharia para análise e dimensionamento de fundações superficiais e conjuntos de sapatas e vigas de equilíbrio, com base na NP EN 1997-1 e na NP EN 1992-1-1 (primeira geração, Anexos Nacionais portugueses).
 
-## Estado
+## Estado do desenvolvimento — v2.2.1-candidate
 
-**Em desenvolvimento e validação.** A versão de trabalho v1.24.0 incorpora análise 3D experimental com OpenSeesPy 3.8.0. Os ensaios locais incluem casos de referência, equilíbrio de seis componentes, contacto com atrito e convergência de malha (173 testes aprovados). **Não constitui, nesta fase, uma ferramenta aprovada para dimensionamento final em projetos sensíveis.**
+A revisão local mais recente inclui:
+- análise de redes de fundações e contacto solo–estrutura com OpenSeesPy 3.8.0;
+- otimização da montagem do contacto, execução por processos independentes no motor experimental e cache opcional;
+- interface com pesquisa, filtros e ordenação; exportação seletiva dos resultados atuais;
+- memórias PDF integral e síntese técnica, HTML navegável e XLSX com referências regulamentares;
+- representação esquemática de sapatas, vigas, pilares e paredes e quadros de armaduras propostas/adotadas, sem confundir os estados.
 
-## Requisitos técnicos
+**Evidência local:** 847 testes aprovados em Linux com OpenSeesPy real. Esta evidência refere-se ao código de trabalho, não a uma compilação Windows nem a uma validação independente integral.
 
-- Python 3.12 ou 3.13
-- `requirements.txt` para os módulos de base
-- `requirements-opensees-optional.txt` para ensaios MEF 3D
-- `pytest` e `scipy` para validação
+**Estado da distribuição:** o código-fonte atualizado e o executável Windows ainda não se encontram publicados neste repositório. A publicação do código e a compilação nativa são etapas distintas. Não existe ainda uma release estável validada.
 
-## Execução (após publicar o código-fonte)
+## Compilação Windows x64 (após integração do código)
 
-```bash
-python -m pip install -r requirements.txt -r requirements-opensees-optional.txt pytest scipy
-python -m pytest -q
-python tools/validate_opensees_runtime.py --output artefactos/viga3d.json
-python tools/validate_coupled_runtime.py --output artefactos/conjunto3d.json
+Pré-requisitos: Python 3.12 x64 e Microsoft Visual C++ Redistributable x64.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging/build_windows.ps1
 ```
 
-## Validação contínua
+O processo executa os testes, compila a aplicação com PyInstaller e verifica o motor nativo, o ícone e a exportação XLSX/PDF. O pacote one-dir requer a pasta `_internal` junto ao executável. Consultar as [Actions](https://github.com/lutondatomalela/FootingsEC7/actions) e [Releases](https://github.com/lutondatomalela/FootingsEC7/releases) para resultados efetivamente publicados.
 
-O workflow [OpenSeesPy real and regression](.github/workflows/validate-opensees.yml) testa Python 3.12 e 3.13 e disponibiliza os relatórios de validação em GitHub Actions. **A publicação do workflow não implica que o programa já esteja publicado**: é necessário colocar as pastas `footingsec7/`, `tests/`, `tools/` e os `requirements*.txt` na raiz do repositório.
+A redistribuição pública de binários e dependências deve respeitar as respetivas licenças, incluindo OpenSeesPy. A distribuição com motor incorporado não está autorizada por este README.
 
-## Limites da validação
+## Referencial e limites
 
-A convergência e o fecho do equilíbrio numérico não demonstram, isoladamente, a resistência geotécnica GEO, o comportamento ELS a longo prazo, nem as verificações e a pormenorização EC2. São necessários parâmetros geotécnicos fundamentados e verificação pelo engenheiro projetista.
+- EC2: §6.1–6.5, §7.2–7.3, §8.3–8.4 e §9.8.2.
+- EC7: §2.4.7.3.4.2 (DA1), §6.5 e §6.6; Anexo D, quando aplicável.
+- A convergência e o equilíbrio numérico não demonstram por si só a segurança regulamentar. A nova formulação contínua permanece experimental e bloqueada para dimensionamento. A qualificação dos cortes físicos, das regiões D, da pormenorização e a cobertura geotécnica continuam condicionadas.
+- A tensão admissível não é automaticamente convertida em resistência de cálculo do terreno (qRd).
 
-Este repositório destina-se à investigação, desenvolvimento e verificação rastreável da ferramenta.
+Ferramenta de apoio ao projetista, em desenvolvimento. Não constitui certificação de conformidade nem substitui a verificação de engenharia.
