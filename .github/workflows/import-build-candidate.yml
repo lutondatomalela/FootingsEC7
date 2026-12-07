@@ -1,0 +1,141 @@
+name: Import candidate and validate Windows x64
+
+on:
+  push:
+    branches: [main]
+    paths: ['FootingsEC7_v2.2.1_Source.zip']
+  workflow_dispatch:
+    inputs:
+      publish_binary:
+        description: 'Confirm redistribution rights for all bundled dependencies and publish candidate binary'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: footings-source-import-main
+  cancel-in-progress: false
+
+jobs:
+  import_source:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      source_commit: ${{ steps.commit.outputs.source_commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify and import the approved source archive
+        id: commit
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path, PurePosixPath
+          import hashlib, os, subprocess, zipfile
+
+          archive = Path('FootingsEC7_v2.2.1_Source.zip')
+          expected = '40e0d3688dbe32b1cbf10091a76456ae3ad588dde9a90824372088d3623c61c1'
+          def git(*args):
+              return subprocess.check_output(['git', *args], text=True).strip()
+          def allowed(name):
+              p = PurePosixPath(name)
+              return (not p.is_absolute() and '..' not in p.parts
+                      and '\\' not in name
+                      and not any(part.startswith('.') for part in p.parts if part != '.gitignore')
+                      and (p.parts[0] in {'footingsec7', 'tests', 'tools', 'docs', 'packaging'}
+                           or (len(p.parts) == 1 and (name in {'README.md','CHANGELOG.md','.gitignore','SHA256SUMS.txt','FootingsEC7.py','pytest.ini'} or name.endswith(('.bat','.txt'))))))
+          if archive.is_file():
+              if hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
+                  raise SystemExit('Unexpected source archive SHA-256; no files imported.')
+              with zipfile.ZipFile(archive) as z:
+                  names = z.namelist()
+                  if len(names) != len(set(names)) or not all(allowed(n) for n in names):
+                      raise SystemExit('Unexpected archive path')
+                  manifest = dict((line.split('  ',1)[1],line.split('  ',1)[0]) for line in z.read('SHA256SUMS.txt').decode('utf-8').splitlines())
+                  if set(names) != set(manifest) | {'SHA256SUMS.txt'}:
+                      raise SystemExit('Manifest coverage mismatch')
+                  for n,h in manifest.items():
+                      if hashlib.sha256(z.read(n)).hexdigest() != h:
+                          raise SystemExit('Manifest mismatch: '+n)
+                  for n in names:
+                      dest = Path(n)
+                      dest.parent.mkdir(parents=True,exist_ok=True)
+                      dest.write_bytes(z.read(n))
+              git('config','user.name','github-actions[bot]')
+              git('config','user.email','41898282+github-actions[bot]@users.noreply.github.com')
+              git('add','-f','--',*names)
+              git('rm','--',str(archive))
+              git('commit','-m','Import validated FootingsEC7 v2.2.1-candidate source')
+              git('push','origin','HEAD:main')
+          else:
+              manifest = Path('SHA256SUMS.txt')
+              if not manifest.is_file():
+                  raise SystemExit('Upload the approved source ZIP to the repository root first.')
+              for line in manifest.read_text(encoding='utf-8').splitlines():
+                  h,n=line.split('  ',1)
+                  if not allowed(n) or hashlib.sha256(Path(n).read_bytes()).hexdigest()!=h:
+                      raise SystemExit('Source manifest mismatch: '+n)
+          with open(os.environ['GITHUB_OUTPUT'],'a',encoding='utf-8') as f:
+              f.write('source_commit='+git('rev-parse','HEAD')+'\n')
+          PY
+
+  build_windows:
+    needs: import_source
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.import_source.outputs.source_commit }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Native Windows build, regression and frozen-runtime smoke test
+        shell: pwsh
+        run: ./packaging/build_windows.ps1
+      - name: Validation report
+        uses: actions/upload-artifact@v4
+        with:
+          name: FootingsEC7-Windows-validation
+          path: dist/runtime-smoke.json
+          if-no-files-found: error
+      - name: Candidate binary (only with explicit redistribution confirmation)
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: FootingsEC7-Windows-x64-candidate
+          path: dist/FootingsEC7-Windows-x64-CANDIDATO.zip
+          if-no-files-found: error
+
+  publish_candidate:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_binary
+    needs: [import_source, build_windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: FootingsEC7-Windows-x64-candidate
+          path: candidate
+      - name: Publish pre-release after successful native tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_COMMIT: ${{ needs.import_source.outputs.source_commit }}
+        run: |
+          gh release create v2.2.1-candidate candidate/FootingsEC7-Windows-x64-CANDIDATO.zip \
+            --repo "$GITHUB_REPOSITORY" --target "$SOURCE_COMMIT" --prerelease \
+            --title "FootingsEC7 v2.2.1-candidate" \
+            --notes "Development candidate. Native Windows regression and runtime smoke test completed. EC2/EC7 qualification, physical cut convergence and reinforced detailing remain partial. Not approved for final design."
