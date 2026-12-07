@@ -1,37 +1,38 @@
-# FootingsEC7
+# FootingsEC7 v2.2.1-candidate
 
-Aplicação de engenharia para análise e dimensionamento de fundações superficiais e conjuntos de sapatas e vigas de equilíbrio, com base na NP EN 1997-1 e na NP EN 1992-1-1 (primeira geração, Anexos Nacionais portugueses).
+Ferramenta de apoio ao cálculo de fundações superficiais segundo NP EN 1997-1 e NP EN 1992-1-1 (primeira geração, Anexos Nacionais portugueses). **Pré-release de desenvolvimento. Não constitui qualificação integral do dimensionamento nem aprovação de um projeto.**
 
-## Estado do desenvolvimento — v2.2.1-candidate
+## Âmbito
 
-A revisão local mais recente inclui:
-- análise de redes de fundações e contacto solo–estrutura com OpenSeesPy 3.8.0;
-- otimização da montagem do contacto, execução por processos independentes no motor experimental e cache opcional;
-- interface com pesquisa, filtros e ordenação; exportação seletiva dos resultados atuais;
-- memórias PDF integral e síntese técnica, HTML navegável e XLSX com referências regulamentares;
-- representação esquemática de sapatas, vigas, pilares e paredes e quadros de armaduras propostas/adotadas, sem confundir os estados.
+- Sapatas isoladas, combinadas, corridas, de núcleo e conjuntos de sapatas com vigas de equilíbrio.
+- Contacto solo–estrutura através do OpenSeesPy, exportação XLSX, HTML e PDF; pesquisa e filtragem da síntese do projeto.
+- Esquemas com sapatas, vigas, pilares e paredes; quadros de armaduras com distinção entre propostas e disposições efetivamente adotadas.
+- Otimização dos graus de liberdade auxiliares do contacto, cache opcional e execução por processos independentes no motor experimental.
 
-**Evidência local:** 847 testes aprovados em Linux com OpenSeesPy real. Esta evidência refere-se ao código de trabalho, não a uma compilação Windows nem a uma validação independente integral.
+## Instalação e execução
 
-**Estado da distribuição:** o código-fonte atualizado e o executável Windows ainda não se encontram publicados neste repositório. A publicação do código e a compilação nativa são etapas distintas. Não existe ainda uma release estável validada.
-
-## Compilação Windows x64 (após integração do código)
-
-Pré-requisitos: Python 3.12 x64 e Microsoft Visual C++ Redistributable x64.
+Recomenda-se Python 3.12 x64. No Windows, executar `Instalar_OpenSeesPy_Windows.bat` e `Iniciar_FootingsEC7_Windows.bat`, ou instalar diretamente:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File packaging/build_windows.ps1
+py -3.12 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-opensees-optional.txt
+.venv\Scripts\python.exe FootingsEC7.py
 ```
 
-O processo executa os testes, compila a aplicação com PyInstaller e verifica o motor nativo, o ícone e a exportação XLSX/PDF. O pacote one-dir requer a pasta `_internal` junto ao executável. Consultar as [Actions](https://github.com/lutondatomalela/FootingsEC7/actions) e [Releases](https://github.com/lutondatomalela/FootingsEC7/releases) para resultados efetivamente publicados.
+Para a compilação privada Windows x64, com o Microsoft Visual C++ Redistributable instalado, selecionar Python 3.12 x64 e executar:
 
-A redistribuição pública de binários e dependências deve respeitar as respetivas licenças, incluindo OpenSeesPy. A distribuição com motor incorporado não está autorizada por este README.
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging/build_windows.ps1 -Python .venv\Scripts\python.exe
+```
 
-## Referencial e limites
+O script executa a regressão e gera a distribuição PyInstaller *one-dir* com o ícone e um ensaio do executável real. Conservar `_internal` junto a `FootingsEC7.exe`. Consultar [os critérios de fecho](docs/FECHO_RELEASE.md). Não se publica automaticamente um binário; a redistribuição do motor depende das condições da sua licença.
 
-- EC2: §6.1–6.5, §7.2–7.3, §8.3–8.4 e §9.8.2.
-- EC7: §2.4.7.3.4.2 (DA1), §6.5 e §6.6; Anexo D, quando aplicável.
-- A convergência e o equilíbrio numérico não demonstram por si só a segurança regulamentar. A nova formulação contínua permanece experimental e bloqueada para dimensionamento. A qualificação dos cortes físicos, das regiões D, da pormenorização e a cobertura geotécnica continuam condicionadas.
-- A tensão admissível não é automaticamente convertida em resistência de cálculo do terreno (qRd).
+## Referências
 
-Ferramenta de apoio ao projetista, em desenvolvimento. Não constitui certificação de conformidade nem substitui a verificação de engenharia.
+EC2 §3.1.6, §3.2.7, §6.1–6.5, §7.2–7.3, §8.3–8.4 e §9.8.2. EC7 §2.4.7.3.4.2 (DA1), §6.5, §6.6 e Anexo D, quando aplicável. Consultar a documentação em `docs/`.
+
+## Limitações
+
+A formulação contínua T3 mantém-se experimental, sem autorização para dimensionamento. A convergência física, a recuperação dos esforços locais, a compatibilização de armaduras, as regiões D e as verificações regulamentares ainda não qualificadas não são convertidas em estados OK. A resistência de cálculo do terreno não se deduz automaticamente da tensão admissível. É indispensável a apreciação do engenheiro projetista. Os dados privados e arquivos de auditoria de projetos não integram a distribuição.
+
+OpenSeesPy é uma dependência de terceiros: consultar [as condições de utilização e redistribuição](https://openseespydoc.readthedocs.io/en/latest/). O presente repositório não concede direitos sobre essas dependências. A licença de distribuição do código próprio deverá ser explicitada pelo titular.

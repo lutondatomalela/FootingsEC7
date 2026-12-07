@@ -1,0 +1,3 @@
+# Opcional: verificação de condição NECESSÁRIA de equilíbrio espacial 3D.
+# NÃO substitui o cálculo de rigidez, EC7/EC2 ou o estudo geotécnico.
+scipy>=1.11,<2

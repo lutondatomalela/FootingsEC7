@@ -1,0 +1,4 @@
+# Matplotlib e OpsVis (pós-processamento do domínio vivo OpenSeesPy).
+# opsvis utiliza Matplotlib como backend; a licença do OpsVis é GPLv3+.
+matplotlib>=3.8,<4
+opsvis>=1.3.4,<2
