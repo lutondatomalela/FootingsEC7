@@ -24,20 +24,20 @@ $venv = Join-Path $PSScriptRoot '.venv'
 $venvPy = Join-Path $venv 'Scripts/python.exe'
 $marker = Join-Path $venv 'footings-ready.txt'
 if (!(Test-Path $venvPy -PathType Leaf)) {
-    Run-Base @('-c','import sys,struct; assert sys.platform=="win32" and sys.version_info[:2]==(3,12) and struct.calcsize("P")==8')
+    Run-Base @('-c','import sys,struct; assert sys.platform==''win32'' and sys.version_info[:2]==(3,12) and struct.calcsize(''P'')==8')
     Run-Base @('-m','venv',$venv)
 }
-Run-Venv @('-c','import sys,struct; assert sys.platform=="win32" and sys.version_info[:2]==(3,12) and struct.calcsize("P")==8')
+Run-Venv @('-c','import sys,struct; assert sys.platform==''win32'' and sys.version_info[:2]==(3,12) and struct.calcsize(''P'')==8')
 if (Test-Path $marker) { Remove-Item -LiteralPath $marker -Force }
 $lock = Join-Path $PSScriptRoot 'requirements-windows-public.lock'
 Run-Venv @('-m','pip','--isolated','install','--index-url','https://pypi.org/simple','--no-deps','--only-binary=:all:','--require-hashes','-r',$lock)
 Run-Venv @('-m','pip','check')
-Run-Venv @('-E','-s','-c','import tkinter,numpy,scipy,shapely,openpyxl,reportlab,PIL; print("Runtime OK; GEOS",shapely.geos_version_string)')
+Run-Venv @('-E','-s','-c','import tkinter,numpy,scipy,shapely,openpyxl,reportlab,PIL; print(''Runtime OK; GEOS'',shapely.geos_version_string)')
 'FootingsEC7 2.2.1-candidate base runtime ready' | Set-Content -LiteralPath $marker -Encoding ASCII
 if ($Motor) {
     $engineLock = Join-Path $PSScriptRoot 'opensees-windows-lock.txt'
     Run-Venv @('-m','pip','--isolated','install','--index-url','https://pypi.org/simple','--no-deps','--only-binary=:all:','--require-hashes','-r',$engineLock)
     Run-Venv @('-m','pip','check')
-    Run-Venv @('-E','-s','-c','import openseespy.opensees as o; assert o.version().startswith("3.8.0"); o.wipe(); print("OpenSeesPy",o.version())')
+    Run-Venv @('-E','-s','-c','import openseespy.opensees as o; assert o.version().startswith(''3.8.0''); o.wipe(); print(''OpenSeesPy'',o.version())')
 }
 Write-Host 'Instalacao concluida. Abra FootingsEC7.exe.'

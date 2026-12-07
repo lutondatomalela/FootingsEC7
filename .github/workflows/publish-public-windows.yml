@@ -49,7 +49,7 @@ jobs:
         with:
           name: FootingsEC7-public-Windows-x64
           path: |
-            public-release/FootingsEC7-v2.2.1-candidate-Windows-x64.zip
+            public-release/FootingsEC7-v2.2.1-candidate.1-Windows-x64.zip
             public-release/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -71,13 +71,13 @@ jobs:
           sha256sum -c SHA256SUMS.txt
           python - <<'PY'
           import zipfile
-          with zipfile.ZipFile('FootingsEC7-v2.2.1-candidate-Windows-x64.zip') as z:
+          with zipfile.ZipFile('FootingsEC7-v2.2.1-candidate.1-Windows-x64.zip') as z:
               assert z.testzip() is None
               files = [n for n in z.namelist() if not n.endswith('/')]
               assert all(not n.lower().endswith(('.dll','.pyd','.whl','.pyc','.so','.lib','.a','.msi')) for n in files)
               assert [n for n in files if n.lower().endswith('.exe')] == ['FootingsEC7/FootingsEC7.exe']
           PY
-          gh release create v2.2.1-candidate FootingsEC7-v2.2.1-candidate-Windows-x64.zip SHA256SUMS.txt \
+          gh release create v2.2.1-candidate.1 FootingsEC7-v2.2.1-candidate.1-Windows-x64.zip SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "FootingsEC7 v2.2.1-candidate — Windows x64" \
-            --notes "Distribuição pública com lançador Windows e código da aplicação. Requer Python 3.12 x64 e Visual C++ Redistributable instalados pelo utilizador. Os scripts instalam dependências diretamente do PyPI, com versões e SHA-256 fixados. OpenSeesPy é opcional e sujeito à sua licença. Não contém wheels, DLL de terceiros nem motor OpenSeesPy. Extrair todo o ZIP, executar Instalar_FootingsEC7_Windows.bat, instalar o motor se aplicável e abrir FootingsEC7.exe. Regressão integral e ensaios do lançador com e sem motor aprovados. Pré-release: verificações EC2/EC7 ainda parciais; não constitui certificação de dimensionamento."
+            --title "FootingsEC7 v2.2.1-candidate.1 — Windows x64" \
+            --notes "Correção do instalador Windows PowerShell 5.1 (NameError win32), validada com o lançador py e um caminho com espaços. Motor de cálculo v2.2.1-candidate inalterado. Distribuição pública com lançador Windows e código da aplicação. Requer Python 3.12 x64 e Visual C++ Redistributable instalados pelo utilizador. Os scripts instalam dependências diretamente do PyPI, com versões e SHA-256 fixados. OpenSeesPy é opcional e sujeito à sua licença. Não contém wheels, DLL de terceiros nem motor OpenSeesPy. Extrair todo o ZIP, executar Instalar_FootingsEC7_Windows.bat, instalar o motor se aplicável e abrir FootingsEC7.exe. Regressão integral e ensaios do lançador com e sem motor aprovados. Pré-release: verificações EC2/EC7 ainda parciais; não constitui certificação de dimensionamento."

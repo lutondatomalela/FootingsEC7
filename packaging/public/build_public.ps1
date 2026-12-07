@@ -5,7 +5,7 @@ $env:PYTHONIOENCODING = 'utf-8'
 Set-Location (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
 $root = (Get-Location).Path
 $out = Join-Path $root 'public-release'
-$stage = Join-Path $out 'FootingsEC7'
+$stage = Join-Path $out 'test path with spaces/FootingsEC7'
 $validation = Join-Path $out 'validation'
 if (Test-Path $out) { throw 'public-release already exists; use a clean checkout.' }
 New-Item -ItemType Directory -Force $stage,$validation | Out-Null
@@ -46,10 +46,16 @@ function Run-Smoke([string]$mode,[string]$filename) {
 }
 Push-Location $stage
 try {
-    & (Join-Path $stage 'install_public.ps1') -Python $pythonPath
+    # Exercise the same Windows PowerShell 5.1 and py launcher as the distributed BAT files.
+    $legacy = Join-Path $env:WINDIR 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    & $legacy -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+    if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell 5.1 unavailable.' }
+    & $legacy -NoProfile -ExecutionPolicy Bypass -File (Join-Path $stage 'install_public.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'Base installer failed in Windows PowerShell 5.1.' }
     $without = Run-Smoke '--runtime-smoke-no-engine' 'smoke-without-engine.json'
     if ($without.opensees -ne 'NOT_INSTALLED' -or $without.network -ne 'BLOCKED_NO_ENGINE') { throw 'Missing-engine guard not demonstrated.' }
-    & (Join-Path $stage 'install_public.ps1') -Python $pythonPath -Motor -AcceptedTerms
+    & $legacy -NoProfile -ExecutionPolicy Bypass -File (Join-Path $stage 'install_public.ps1') -Motor -AcceptedTerms
+    if ($LASTEXITCODE -ne 0) { throw 'Motor installer failed in Windows PowerShell 5.1.' }
     $with = Run-Smoke '--runtime-smoke' 'smoke-with-engine.json'
     if ($with.network -ne 'OK' -or !$with.engine_origin.StartsWith((Join-Path $stage '.venv'),[StringComparison]::OrdinalIgnoreCase)) { throw 'Separate engine solve not demonstrated.' }
 }
@@ -74,7 +80,7 @@ $bad = @(Get-ChildItem -LiteralPath $stage -Recurse -File -Force | Where-Object 
 })
 if ($bad.Count -gt 0) { throw "Unexpected binary/cache in public package: $bad" }
 Copy-Item (Join-Path $validation 'smoke-*.json') $stage
-$archive = Join-Path $out 'FootingsEC7-v2.2.1-candidate-Windows-x64.zip'
+$archive = Join-Path $out 'FootingsEC7-v2.2.1-candidate.1-Windows-x64.zip'
 Compress-Archive -LiteralPath $stage -DestinationPath $archive -CompressionLevel Optimal
 $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 "$hash  $([IO.Path]::GetFileName($archive))" | Set-Content (Join-Path $out 'SHA256SUMS.txt') -Encoding ASCII
