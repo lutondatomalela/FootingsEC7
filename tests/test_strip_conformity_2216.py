@@ -95,7 +95,7 @@ def test_head_export_and_convergence_uses_interval_endpoints(tmp_path):
     from footingsec7.network_export import export_html,export_xlsx
     from openpyxl import load_workbook
     h=tmp_path/'audit.html';x=tmp_path/'audit.xlsx';export_html(r,h);export_xlsx(r,x)
-    assert 'estações físicas das faixas' in h.read_text() and 'limites de transferência nodal' in h.read_text()
+    assert 'estações físicas das faixas' in h.read_text(encoding="utf-8") and 'limites de transferência nodal' in h.read_text(encoding="utf-8")
     w=load_workbook(x,read_only=True);assert {'Malha_faixas','Faixas_cabeca_intervalos'}<=set(w.sheetnames);w.close()
 
 

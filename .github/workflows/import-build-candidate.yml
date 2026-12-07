@@ -3,7 +3,10 @@ name: Import candidate and validate Windows x64
 on:
   push:
     branches: [main]
-    paths: ['FootingsEC7_v2.2.1_Source.zip']
+    paths:
+      - 'FootingsEC7_v2.2.1_Source.zip'
+      - 'SHA256SUMS.txt'
+      - '.github/workflows/import-build-candidate.yml'
   workflow_dispatch:
     inputs:
       publish_binary:

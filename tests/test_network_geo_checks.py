@@ -112,4 +112,4 @@ def test_export_exposes_actual_geo_limit_and_reference(tmp_path):
     wb=load_workbook(x,read_only=True); rows=list(wb['GEO_ELS'].values); wb.close()
     v=dict(zip(rows[0],rows[1]));assert v['effect']==15 and v['limit']==12 and v['status']=='NÃO OK'
     assert '6.6.2' in v['reference'] and 'Winkler' in v['note']
-    assert '6.6.2' in h.read_text() and 'Deslocamento vertical descendente máximo' in h.read_text()
+    assert '6.6.2' in h.read_text(encoding="utf-8") and 'Deslocamento vertical descendente máximo' in h.read_text(encoding="utf-8")

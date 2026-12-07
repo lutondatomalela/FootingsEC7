@@ -40,7 +40,7 @@ def test_original_valid_mesh_preserved_and_reported(tmp_path):
     r=net.solve_network_opensees('test',p,[NetworkBeam('A','B',.4,.5,name='V')],[NetworkLoad('A','302','ELS_QP',250),NetworkLoad('B','302','ELS_QP',300)],nx=4,ny=4,auto_mesh_recovery=True)
     assert r.cases[0].status=='VERIFICAR'
     assert r.mesh_audit['used']==[4,4] and not r.mesh_audit['recovered']
-    export_html(r,tmp_path/'a.html');assert 'Discretização efetiva' in (tmp_path/'a.html').read_text()
+    export_html(r,tmp_path/'a.html');assert 'Discretização efetiva' in (tmp_path/'a.html').read_text(encoding="utf-8")
     export_xlsx(r,tmp_path/'a.xlsx');w=load_workbook(tmp_path/'a.xlsx',read_only=True);assert 'Malha_efetiva' in w.sheetnames and 'Malha_tentativas' in w.sheetnames;w.close()
 
 def test_mesh_audit_disallows_substituted_grid():

@@ -111,7 +111,7 @@ def test_closure_exports(tmp_path):
     wb=load_workbook(x,read_only=True)
     for sheet in ('Puncoamento_reforcado','Puncoamento_amarracao','Regioes_D_puncoamento'):
         assert sheet in wb.sheetnames and len(list(wb[sheet].values))>1
-    wb.close();assert 'auditoria da disposição' in h.read_text() and 'Regiões D' in h.read_text()
+    wb.close();assert 'auditoria da disposição' in h.read_text(encoding="utf-8") and 'Regiões D' in h.read_text(encoding="utf-8")
 
 
 def test_required_ab_from_available_mandrel():

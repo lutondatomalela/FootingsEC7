@@ -108,7 +108,7 @@ def test_local_export_keeps_geometry_and_signed_boundary_wrench(tmp_path):
     from openpyxl import load_workbook
     r=NetworkResult('test',[c]);h=tmp_path/'audit.html';x=tmp_path/'audit.xlsx'
     export_html(r,h);export_xlsx(r,x)
-    assert 'Volumes discretos locais' in h.read_text() and 'áreas efetivas de compressão requeridas' in h.read_text()
+    assert 'Volumes discretos locais' in h.read_text(encoding="utf-8") and 'áreas efetivas de compressão requeridas' in h.read_text(encoding="utf-8")
     w=load_workbook(x,read_only=True)
     assert {'Volumes_discretos','Volumes_fluxos_nodais','Faixas_locais','Faixas_fluxos_fronteira','Regioes_D_compressao'}<=set(w.sheetnames);w.close()
 

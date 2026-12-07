@@ -48,7 +48,7 @@ def test_candidate_rows_and_summary_keep_numeric_acceptance(tmp_path):
     from footingsec7.network_export import export_html,export_xlsx
     from openpyxl import load_workbook
     f=tmp_path/'a.html';x=tmp_path/'a.xlsx';export_html(r,f);export_xlsx(r,x)
-    assert 'Triagem Vy–Vz–T' in f.read_text()
+    assert 'Triagem Vy–Vz–T' in f.read_text(encoding="utf-8")
     wb=load_workbook(x,read_only=True);assert 'EC2_comparacoes' in wb.sheetnames;wb.close()
 
 

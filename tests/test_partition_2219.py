@@ -61,7 +61,7 @@ def test_real_complementary_partition_and_exports(tmp_path):
     assert rows[0]['max_relative_residual']<1e-7
     r.cases[0].horizontal_audit['complementary_partitions']=rows
     h=tmp_path/'a.html';x=tmp_path/'a.xlsx';export_html(r,h);export_xlsx(r,x)
-    assert 'Partições complementares integrais' in h.read_text()
+    assert 'Partições complementares integrais' in h.read_text(encoding="utf-8")
     w=load_workbook(x,read_only=True);assert 'Particoes_complementares' in w.sheetnames;w.close()
 
 

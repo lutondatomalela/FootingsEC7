@@ -63,7 +63,7 @@ def test_reports(tmp_path):
     from footingsec7.network_export import export_html,export_pdf,export_xlsx
     from openpyxl import load_workbook
     r=sample();config={'members':[asdict(NetworkPad('S1',0.,0.,1.3,1.3,15000)),asdict(NetworkPad('S2',3.,.5,1.3,1.3,15000,angle_deg=15))]}
-    export_html(r,tmp_path/'full.html',config);text=(tmp_path/'full.html').read_text()
+    export_html(r,tmp_path/'full.html',config);text=(tmp_path/'full.html').read_text(encoding="utf-8")
     assert 'id="auditoria"' in text and '<svg' in text and 'Sem evidência' in text and 'Referências normativas' in text
     for profile in ('integral','sintese'):
         f=tmp_path/(profile+'.pdf');export_pdf(r,f,config,profile=profile);assert f.read_bytes().startswith(b'%PDF')
@@ -94,7 +94,7 @@ def test_gui_filter_selection_and_export(tmp_path,monkeypatch):
         target=tmp_path/'out.html';ui._start_single_report_export(lambda data,path:Path(path).write_text(data),'valid',target)
         deadline=time.monotonic()+5
         while ui._export_worker is not None and time.monotonic()<deadline:root.update();time.sleep(.02)
-        assert ui._export_worker is None and target.read_text()=='valid' and not errors
+        assert ui._export_worker is None and target.read_text(encoding="utf-8")=='valid' and not errors
     finally:root.destroy()
 
 

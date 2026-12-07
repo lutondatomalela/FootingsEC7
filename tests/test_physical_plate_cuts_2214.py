@@ -92,7 +92,7 @@ def test_cut_export(tmp_path):
     p,c,src=example();v=PlateField(p,c,src).cut((0,0),(1,0))
     c.horizontal_audit['physical_plate_cuts']=[dict(member='A',physical_element='A',id='pilar 1/X/-1/face',location='face',side=-1,d_reference_m=.4,origin_global=[0,0],normal_global_ref=[1,0],**v)]
     json.dumps(c.horizontal_audit,allow_nan=False)
-    r=NetworkResult('test',[c]);h=tmp_path/'a.html';export_html(r,h);assert 'Cortes integrais da placa' in h.read_text()
+    r=NetworkResult('test',[c]);h=tmp_path/'a.html';export_html(r,h);assert 'Cortes integrais da placa' in h.read_text(encoding="utf-8")
     x=tmp_path/'a.xlsx';export_xlsx(r,x);w=load_workbook(x,read_only=True);assert 'Cortes_integrais_placa' in w.sheetnames;assert len(list(w['Cortes_integrais_placa'].values))==3;w.close()
 
 

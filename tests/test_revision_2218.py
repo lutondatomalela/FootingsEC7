@@ -88,5 +88,5 @@ def test_cage_export_keeps_individual_path_and_conflicts(tmp_path):
     rows=list(cage_layout_rows(cage));assert rows[0]['individual'] and rows[0]['axis_long_z_mm'][0][0]==-80 and not rows[1]['individual']
     r=NetworkResult('test',[],mesh_audit=dict(requested=[8,8],used=[8,8],recovered=False,scope='test',attempts=[],candidate_cage=cage,cage_search=dict(status='POR VERIFICAR',best=cage,details=[],individual_details=[])))
     h=tmp_path/'a.html';x=tmp_path/'a.xlsx';export_html(r,h);export_xlsx(r,x)
-    assert 'Gaiola alternativa' in h.read_text()
+    assert 'Gaiola alternativa' in h.read_text(encoding="utf-8")
     w=load_workbook(x,read_only=True);assert 'Gaiola_alternativa_eixos' in w.sheetnames;w.close()
