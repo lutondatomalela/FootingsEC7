@@ -9,12 +9,14 @@ on:
       - 'tests/**'
       - 'tools/**'
       - 'requirements*.txt'
+      - '.github/workflows/validate-opensees.yml'
   pull_request:
     paths:
       - 'footingsec7/**'
       - 'tests/**'
       - 'tools/**'
       - 'requirements*.txt'
+      - '.github/workflows/validate-opensees.yml'
 
 permissions:
   contents: read
@@ -43,10 +45,14 @@ jobs:
           python -m pip install -r requirements.txt -r requirements-opensees-optional.txt
           python -m pip install pytest scipy
           python -c "import openseespy.opensees as o; print('OpenSeesPy:',o.version())"
+      - name: Install virtual display for real Tk GUI tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth
       - name: Full test suite (includes real OpenSees)
         run: |
           mkdir -p artifacts
-          python -m pytest -q --junitxml=artifacts/pytest-results.xml
+          xvfb-run -a -s '-screen 0 1280x1024x24' python -m pytest -q -ra --junitxml=artifacts/pytest-results.xml
       - name: Independent elementary beam benchmark
         run: python tools/validate_opensees_runtime.py --output artifacts/opensees_beam_reference.json
       - name: Coupled 3D contact and mesh verification
