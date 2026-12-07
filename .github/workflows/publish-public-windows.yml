@@ -1,0 +1,80 @@
+name: Publish Windows candidate (external dependencies)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-public-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-footingsec7-v2.2.1-candidate
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify source manifest
+        shell: pwsh
+        run: |
+          python -c "from pathlib import Path; import hashlib; lines=Path('SHA256SUMS.txt').read_text(encoding='utf-8').splitlines(); assert all(hashlib.sha256(Path(p).read_bytes()).hexdigest()==h for h,p in (x.split('  ',1) for x in lines)); print(len(lines),'verified source files')"
+      - name: Build native launcher, install external dependencies, run both smoke tests and complete regression
+        shell: pwsh
+        run: ./packaging/public/build_public.ps1
+      - name: Upload validation records
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: FootingsEC7-public-validation
+          path: public-release/validation/
+          if-no-files-found: warn
+      - name: Upload verified public package
+        uses: actions/upload-artifact@v4
+        with:
+          name: FootingsEC7-public-Windows-x64
+          path: |
+            public-release/FootingsEC7-v2.2.1-candidate-Windows-x64.zip
+            public-release/SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: FootingsEC7-public-Windows-x64
+          path: release
+      - name: Verify package and publish pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd release
+          sha256sum -c SHA256SUMS.txt
+          python - <<'PY'
+          import zipfile
+          with zipfile.ZipFile('FootingsEC7-v2.2.1-candidate-Windows-x64.zip') as z:
+              assert z.testzip() is None
+              files = [n for n in z.namelist() if not n.endswith('/')]
+              assert all(not n.lower().endswith(('.dll','.pyd','.whl','.pyc','.so','.lib','.a','.msi')) for n in files)
+              assert [n for n in files if n.lower().endswith('.exe')] == ['FootingsEC7/FootingsEC7.exe']
+          PY
+          gh release create v2.2.1-candidate FootingsEC7-v2.2.1-candidate-Windows-x64.zip SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "FootingsEC7 v2.2.1-candidate — Windows x64" \
+            --notes "Distribuição pública com lançador Windows e código da aplicação. Requer Python 3.12 x64 e Visual C++ Redistributable instalados pelo utilizador. Os scripts instalam dependências diretamente do PyPI, com versões e SHA-256 fixados. OpenSeesPy é opcional e sujeito à sua licença. Não contém wheels, DLL de terceiros nem motor OpenSeesPy. Extrair todo o ZIP, executar Instalar_FootingsEC7_Windows.bat, instalar o motor se aplicável e abrir FootingsEC7.exe. Regressão integral e ensaios do lançador com e sem motor aprovados. Pré-release: verificações EC2/EC7 ainda parciais; não constitui certificação de dimensionamento."

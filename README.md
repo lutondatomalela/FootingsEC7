@@ -9,6 +9,10 @@ Ferramenta de apoio ao cálculo de fundações superficiais segundo NP EN 1997-1
 - Esquemas com sapatas, vigas, pilares e paredes; quadros de armaduras com distinção entre propostas e disposições efetivamente adotadas.
 - Otimização dos graus de liberdade auxiliares do contacto, cache opcional e execução por processos independentes no motor experimental.
 
+## Distribuição pública Windows
+
+A [pré-release Windows x64](https://github.com/lutondatomalela/FootingsEC7/releases) utiliza um lançador nativo `FootingsEC7.exe` e o código da aplicação, sem redistribuir as wheels Python ou DLL de terceiros. Extrair o ZIP, instalar Python 3.12 x64 e Visual C++ Redistributable, executar `Instalar_FootingsEC7_Windows.bat` e, para MEF, `Instalar_OpenSeesPy_Windows.bat` (termos do motor aplicáveis). Abrir depois o executável. Os scripts instalam as dependências diretamente do PyPI, em `.venv`, com versões e hashes fixados. A primeira instalação requer Internet. A compilação autónoma PyInstaller continua disponível para uso privado. O workflow público só publica após regressão e ensaios do lançador com e sem motor.
+
 ## Instalação e execução
 
 Recomenda-se Python 3.12 x64. No Windows, executar `Instalar_OpenSeesPy_Windows.bat` e `Iniciar_FootingsEC7_Windows.bat`, ou instalar diretamente:
