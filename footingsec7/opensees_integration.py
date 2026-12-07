@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import isfinite
-from .opensees_runtime import OPENSEES_LOCK
+from .opensees_runtime import OPENSEES_LOCK, load_opensees
 from typing import Any
 
 from .ssi import SSIResult, ssi_equivalent_nodal_loads
@@ -31,8 +31,8 @@ class OpenSeesComparison:
 def opensees_available() -> bool:
     """A importação é adiada: a aplicação funciona sem OpenSeesPy."""
     try:
-        import openseespy.opensees  # noqa: F401
-    except (ImportError, OSError):
+        load_opensees()
+    except (ImportError, OSError, RuntimeError):
         return False
     return True
 
@@ -54,10 +54,9 @@ def _solve_contact(*, unilateral: bool, center_distance: float, beam_b: float,
                               beam_weight: float,
                               beam_weight_position: float) -> dict[str, float]:
     try:
-        import openseespy.opensees as ops
-    except (ImportError, OSError) as exc:
-        raise RuntimeError('OpenSeesPy não está instalado. Instale a dependência '
-                           'opcional através de Instalar_OpenSeesPy_opcional.bat.') from exc
+        ops = load_opensees()
+    except (ImportError, OSError, RuntimeError) as exc:
+        raise RuntimeError(str(exc)) from exc
 
     values = (center_distance,beam_b,beam_h,Ecm_MPa,ks_edge,ks_inner,
               B_edge,L_edge,B_inner,L_inner,N_edge,N_inner,W_edge,W_inner,

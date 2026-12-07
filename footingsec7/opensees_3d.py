@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import cos, sin, radians, isfinite
 from typing import Any
-from .opensees_runtime import OPENSEES_LOCK
+from .opensees_runtime import OPENSEES_LOCK, load_opensees
 
 
 @dataclass(frozen=True)
@@ -242,11 +242,11 @@ def solve_strap_3d(*, center_distance:float, beam_b:float, beam_h:float,
     mesh=build_mesh_3d(pads,azimuth_deg=azimuth_deg,nx=nx,ny=ny)
     check_mesh(mesh)
     try:
-        import openseespy.opensees as ops
-    except (ImportError,OSError):
+        ops = load_opensees()
+    except (ImportError,OSError,RuntimeError) as exc:
         return OpenSees3DResult('INDISPONÍVEL',
             'OpenSeesPy não instalado: apenas malha e hipóteses verificadas. '
-            'NÃO há análise MEF 3D nem resultados de pressões/assentamentos.',
+            'NÃO há análise MEF 3D nem resultados de pressões/assentamentos. '+str(exc),
             mesh_nodes=len(mesh.nodes),mesh_shells=len(mesh.quads))
 
     F=ssi_equivalent_nodal_loads(center_distance=center_distance,N_edge=N_edge,

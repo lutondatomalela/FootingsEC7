@@ -64,7 +64,7 @@ def test_context_reset_after_cancel():
     report('outside')
 
 
-@pytest.mark.skipif(not os.getenv('DISPLAY'),reason='Tk requires display')
+@pytest.mark.skipif(os.name != 'nt' and not os.getenv('DISPLAY'),reason='Tk requires display')
 def test_tk_monitor_progress_clock_and_cancel():
     import tkinter as tk
     from tkinter import ttk

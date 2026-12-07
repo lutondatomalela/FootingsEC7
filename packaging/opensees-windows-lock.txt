@@ -1,0 +1,3 @@
+# Only the two official PyPI Windows wheels; no transitive dependencies.
+openseespy==3.8.0.0 --hash=sha256:ce6a43503b737025f763a87bebacb1cc2fbd82a156982647e9e014a11b85fdbd
+openseespywin==3.8.0.0 --hash=sha256:ee0f48317582641cf06347fe0babd34a230823b56397603c9b5b2d3b96089b73

@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_binary:
-        description: 'Confirm redistribution rights for all bundled dependencies and publish candidate binary'
+        description: 'Confirm redistribution rights for the remaining bundled dependencies and publish engine-free candidate'
         type: boolean
         default: false
 
@@ -112,9 +112,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: FootingsEC7-Windows-validation
-          path: dist/runtime-smoke.json
+          path: validation/
           if-no-files-found: error
-      - name: Candidate binary (only with explicit redistribution confirmation)
+      - name: Engine-free candidate binary (validation artifact)
+        # Public artifacts are enabled only after explicit license review.
         if: github.event_name == 'workflow_dispatch' && inputs.publish_binary
         uses: actions/upload-artifact@v4
         with:
@@ -141,4 +142,4 @@ jobs:
           gh release create v2.2.1-candidate candidate/FootingsEC7-Windows-x64-CANDIDATO.zip \
             --repo "$GITHUB_REPOSITORY" --target "$SOURCE_COMMIT" --prerelease \
             --title "FootingsEC7 v2.2.1-candidate" \
-            --notes "Development candidate. Native Windows regression and runtime smoke test completed. EC2/EC7 qualification, physical cut convergence and reinforced detailing remain partial. Not approved for final design."
+            --notes "Development candidate. Native Windows regression and both runtime smoke tests completed. OpenSeesPy is NOT bundled; optional direct installation from PyPI is subject to its license. EC2/EC7 qualification, physical cut convergence and reinforced detailing remain partial. Not approved for final design."

@@ -19,13 +19,13 @@ py -3.12 -m venv .venv
 .venv\Scripts\python.exe FootingsEC7.py
 ```
 
-Para a compilação privada Windows x64, com o Microsoft Visual C++ Redistributable instalado, selecionar Python 3.12 x64 e executar:
+Para a compilação Windows x64, com o Microsoft Visual C++ Redistributable instalado, selecionar Python 3.12 x64 e executar:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File packaging/build_windows.ps1 -Python .venv\Scripts\python.exe
 ```
 
-O script executa a regressão e gera a distribuição PyInstaller *one-dir* com o ícone e um ensaio do executável real. Conservar `_internal` junto a `FootingsEC7.exe`. Consultar [os critérios de fecho](docs/FECHO_RELEASE.md). Não se publica automaticamente um binário; a redistribuição do motor depende das condições da sua licença.
+O script executa a regressão com o motor real num ambiente separado e gera uma distribuição PyInstaller *one-dir* **sem OpenSeesPy incorporado**. Conservar `_internal` junto a `FootingsEC7.exe`. Para a análise MEF, usar o instalador incluído no ZIP, que obtém as wheels oficiais diretamente do PyPI, com SHA-256 fixado, para a pasta privada do utilizador. Sem motor válido, a análise 3D fica bloqueada. São obrigatórios os ensaios do executável com e sem motor. Consultar [os critérios de fecho](docs/FECHO_RELEASE.md) e a [compilação Windows](https://github.com/lutondatomalela/FootingsEC7/actions). O uso separado não elimina as condições de licença aplicáveis. A publicação pública de binários continua condicionada à revisão das licenças de todas as dependências.
 
 ## Referências
 

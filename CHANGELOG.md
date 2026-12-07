@@ -1,5 +1,10 @@
 # Alterações
 
+## v2.2.1-candidate — distribuição com motor externo
+- Compilação em ambiente sem OpenSeesPy; instalação opcional das wheels oficiais 3.8.0.0 com hashes fixados na pasta privada do utilizador.
+- Ensaios Windows com e sem motor; inspeção do arquivo congelado e inventário de licenças. Sem alterações às formulações de cálculo.
+- Correção dos testes UTF-8 e Xvfb; execução do teste gráfico de progresso também em Windows.
+
 ## v2.2.1-candidate — pacote de publicação
 - Síntese do projeto com pesquisa, filtros e ordenação; exportação em segundo plano e seletiva, relatórios integral e síntese técnica.
 - Correção dos esquemas: inclusão dos pilares e paredes e separação da referência interna. Quadros de armaduras distinguem propostas e disposições adotadas.

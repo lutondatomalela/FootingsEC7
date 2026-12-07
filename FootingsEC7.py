@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
 """FootingsEC7 — ponto de entrada. Os módulos estão em footingsec7/."""
+from footingsec7.opensees_runtime import prepare_external_engine
+# Optional engine: the base application must open even before installation.
+prepare_external_engine(required=False)
 from footingsec7.cli import main, _write_fatal_error_log
 from footingsec7.data import APP_NAME, VERSION, CalculationError, tk, messagebox
 import sys
@@ -8,9 +11,9 @@ if __name__ == '__main__':
     from multiprocessing import freeze_support
     freeze_support()
     try:
-        if len(sys.argv)==3 and sys.argv[1]=='--runtime-smoke':
+        if len(sys.argv)==3 and sys.argv[1] in ('--runtime-smoke', '--runtime-smoke-no-engine'):
             from footingsec7.runtime_smoke import run_runtime_smoke
-            raise SystemExit(run_runtime_smoke(sys.argv[2]))
+            raise SystemExit(run_runtime_smoke(sys.argv[2], require_engine=sys.argv[1]=='--runtime-smoke'))
         raise SystemExit(main())
     except CalculationError as exc:
         print(f'Erro: {exc}', file=sys.stderr)
