@@ -27,10 +27,13 @@ jobs:
         with:
           python-version: '3.12'
           architecture: x64
-      - name: Verify source manifest
+      - name: Restore exact Git blob bytes and verify source manifest
         shell: pwsh
         run: |
-          python -c "from pathlib import Path; import hashlib; lines=Path('SHA256SUMS.txt').read_text(encoding='utf-8').splitlines(); assert all(hashlib.sha256(Path(p).read_bytes()).hexdigest()==h for h,p in (x.split('  ',1) for x in lines)); print(len(lines),'verified source files')"
+          git config --local core.autocrlf false
+          git checkout-index --all --force
+          if ($LASTEXITCODE -ne 0) { throw 'Exact checkout failed.' }
+          python -c "from pathlib import Path; import hashlib; lines=Path('SHA256SUMS.txt').read_text(encoding='utf-8').splitlines(); bad=[p for h,p in (x.split('  ',1) for x in lines) if hashlib.sha256(Path(p).read_bytes()).hexdigest()!=h]; assert not bad, bad; print(len(lines),'verified source files')"
       - name: Build native launcher, install external dependencies, run both smoke tests and complete regression
         shell: pwsh
         run: ./packaging/public/build_public.ps1
