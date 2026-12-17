@@ -1,6 +1,6 @@
 # FootingsEC7 v3.0.0 — Guia rápido e exemplo sintético
 
-Documentação complementar da versão [v3.0.0](https://github.com/lutondatomalela/FootingsEC7/releases/tag/v3.0.0). Este guia em texto resume a execução verificada do exemplo sintético; não substitui o guia ilustrado em PDF nem o [manual técnico](../MANUAL_R03C.md).
+Documentação complementar da versão [v3.0.0](https://github.com/lutondatomalela/FootingsEC7/releases/tag/v3.0.0). Este guia em texto resume a execução verificada do exemplo sintético; não substitui o [guia ilustrado em PDF](FootingsEC7_v3.0.0_Guia_Utilizacao_Rev02.pdf) nem o [manual técnico](../MANUAL_R03C.md).
 
 ## 1. Instalação
 
@@ -13,6 +13,8 @@ Descarregar o ZIP Windows x64 na página Releases e extrair integralmente para u
 3. Para reproduzir o exemplo oficial, selecionar [synthetic-project.json](examples/synthetic-project.json) como projeto e [synthetic-settings.json](examples/synthetic-settings.json) como configuração.
 4. Em estudos novos, usar **Criar / editar…**; rever geometria, materiais, parâmetros do solo, combinações, malha, áreas físicas de carga e catálogo longitudinal. Guardar a configuração em ficheiro distinto do projeto. No exemplo de regressão, manter os JSON originais para reprodução exata.
 5. Escolher uma nova pasta de resultados e clicar em **Calcular e exportar**. Não utilizar resultados parciais de cálculos cancelados ou falhados.
+
+O [arquivo do exemplo executado](https://github.com/lutondatomalela/FootingsEC7/raw/main/docs/examples/FootingsEC7_v3.0.0_Exemplo_Executado.zip) inclui os resultados e as evidências de execução.
 
 ## 3. Dados do exemplo
 
