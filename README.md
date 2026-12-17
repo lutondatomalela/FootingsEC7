@@ -15,6 +15,12 @@ Ferramenta de apoio ao cálculo de fundações superficiais segundo NP EN 1997-1
 
 Abrir FootingsEC7.exe para editar e guardar o projeto; Ficheiro > Estudo integrado R03C ou Iniciar_R03C_Windows.bat. Selecionar o projeto, Criar / editar..., rever parâmetros, guardar configuração e calcular. O ZIP inclui um exemplo sintético. Consultar [manual de utilização](MANUAL_R03C.md), [instalação](README_R03C.txt) e [changelog](CHANGELOG.md).
 
+## Documentação e exemplo prático
+
+- [Guia rápido de utilização e resultados do exemplo sintético executado](docs/GUIA_RAPIDO_V3.md).
+- Ficheiros reproduzíveis: [projeto JSON](docs/examples/synthetic-project.json) e [configuração R03C JSON](docs/examples/synthetic-settings.json).
+- [Distribuição oficial v3.0.0](https://github.com/lutondatomalela/FootingsEC7/releases/tag/v3.0.0).
+
 ## Âmbito e limitações
 O modelo R03C não equivale a uma verificação integral de todas as situações EC2/EC7. Geometria de topo comum e placas retangulares, propriedades uniformes por componente, contacto elástico unilateral limitado por Coulomb, sem histórico constitutivo ou apoio do solo sob vãos livres de viga. As verificações locais são simplificadas; quando faltam dados, não emitir aprovação. Sem dimensionamento resistente das vigas, amarrações, sobreposições, arranques ou compatibilidade executiva integral. Pressões e assentamentos são avaliados segundo parâmetros introduzidos; sigma_adm não demonstra resistência ELU ou DA1. A responsabilidade de validar as ações, solo, modelos e resultados é do projetista. O percurso histórico permanece acessível e não substitui a metodologia R03C.
 

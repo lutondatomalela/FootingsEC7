@@ -1,0 +1,79 @@
+{
+  "project_name": "Synthetic R03C",
+  "author": "LT",
+  "foundation_registry": [
+    {
+      "kind": "isolated",
+      "name": "P",
+      "nodes": [
+        "1"
+      ],
+      "geometry": {
+        "B": 2,
+        "L": 2,
+        "h": 0.6,
+        "column_offset_x": 0,
+        "column_offset_y": 0
+      }
+    }
+  ],
+  "node_coordinates": {
+    "1": {
+      "x": 0,
+      "y": 0
+    }
+  },
+  "action_reference_policy": "footing_top",
+  "reaction_table": {
+    "rows": [
+      {
+        "node": "1",
+        "case": "a",
+        "active": true,
+        "FX": 0,
+        "FY": 0,
+        "FZ": 300,
+        "MX": 0,
+        "MY": 0,
+        "MZ": 0
+      },
+      {
+        "node": "1",
+        "case": "c",
+        "active": true,
+        "FX": 0,
+        "FY": 0,
+        "FZ": 200,
+        "MX": 0,
+        "MY": 0,
+        "MZ": 0
+      },
+      {
+        "node": "1",
+        "case": "q",
+        "active": true,
+        "FX": 0,
+        "FY": 0,
+        "FZ": 150,
+        "MX": 0,
+        "MY": 0,
+        "MZ": 0
+      }
+    ],
+    "ec7_mode": "all_both",
+    "fz_compression_sign": "positive",
+    "invert_transverse_and_moments": true,
+    "sls_cases": "c",
+    "sls_frequent_cases": "",
+    "sls_quasi_permanent_cases": "q"
+  },
+  "geometry": {
+    "gamma_concrete": 25,
+    "gamma_backfill": 18,
+    "D": 1
+  },
+  "independent_mef_settings": {
+    "kt_kN_m3": 10000,
+    "mu": 0.5
+  }
+}
