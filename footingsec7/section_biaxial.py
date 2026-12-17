@@ -96,23 +96,28 @@ def check_biaxial(b_mm,h_mm,bars,materials,actions):
 
 
 def candidate_bars(beam,candidate,cover_m,mat):
+    if candidate.get('candidate_search_state') in ('SEM_CANDIDATO_COMUM','SEM_CANDIDATO_INDIVIDUAL','ERRO_PESQUISA','SEM_RESPOSTA','INAPLICAVEL'):
+        raise ValueError('Sem disposição candidata comum; valores separados não definem uma gaiola.')
     b,h=1000*float(beam['b']),1000*float(beam['h']);phi=float(candidate['beam_bar_diameter_mm']);ds=float(candidate['beam_stirrup_diameter_mm']);A=pi*phi**2/4
-    n=round(float(candidate['As_provided'])/A)
-    if n<2 or abs(n*A-float(candidate['As_provided']))>1e-6*max(A,n*A):raise ValueError('Número de varões candidato não demonstrado.')
-    edge=1000*cover_m+ds+phi/2;y=np.linspace(-b/2+edge,b/2-edge,n);z=h/2-edge
-    if z<=0 or np.min(np.diff(y))-phi<max(20,phi,mat.max_aggregate_mm+5)-1e-8:raise ValueError('Geometria da armadura candidata inválida.')
-    bars=[(float(v),float(w),A) for w in (-z,z) for v in y]
-    # Optional, explicitly declared side-face bars of the same diameter. The
-    # top/bottom catalogue area remains unchanged; no corner is counted twice.
-    raw=candidate.get('beam_side_bars_per_face',0)
-    if isinstance(raw,bool) or not isinstance(raw,(int,np.integer)) or not 0<=raw<=20:
-        raise ValueError('Número de varões laterais inválido.')
-    nside=int(raw)
-    if nside:
-        if 2*z/(nside+1)-phi<max(20,phi,mat.max_aggregate_mm+5)-1e-8:
-            raise ValueError('Distância livre insuficiente nos varões laterais.')
-        for side in (-1,1):
-            bars.extend((float(side*(b/2-edge)),float(w),A) for w in np.linspace(-z,z,nside+2)[1:-1])
+    layout=candidate.get('beam_face_counts')
+    if layout is None:
+        n=round(float(candidate['As_provided'])/A)
+        if n<2 or abs(n*A-float(candidate['As_provided']))>1e-6*max(A,n*A):raise ValueError('Número de varões candidato não demonstrado.')
+        layout={'bottom':n,'top':n,'left':candidate.get('beam_side_bars_per_face',0),'right':candidate.get('beam_side_bars_per_face',0)}
+    if set(layout)!= {'bottom','top','left','right'} or any(isinstance(v,bool) or not isinstance(v,(int,np.integer)) or v<0 or v>30 for v in layout.values()) or min(layout['bottom'],layout['top'])<2 or max(layout['left'],layout['right'])>20:
+        raise ValueError('Número de varões por face inválido.')
+    edge=1000*cover_m+ds+phi/2;z=h/2-edge;half=b/2-edge
+    if z<=0 or half<=0:raise ValueError('Geometria da armadura candidata inválida.')
+    bars=[];clear=max(20,phi,mat.max_aggregate_mm+5)
+    for key,level in (('bottom',-z),('top',z)):
+        y=np.linspace(-half,half,layout[key])
+        if np.min(np.diff(y))-phi<clear-1e-8:raise ValueError('Distância livre insuficiente em '+key)
+        bars.extend((float(v),float(level),A) for v in y)
+    # Corner bars are included once in top/bottom; lateral bars are additional.
+    for key,side in (('left',-1),('right',1)):
+        nside=layout[key]
+        if nside and 2*z/(nside+1)-phi<clear-1e-8:raise ValueError('Distância livre insuficiente nos varões laterais.')
+        bars.extend((float(side*half),float(w),A) for w in np.linspace(-z,z,nside+2)[1:-1])
     if sum(r[2] for r in bars)>.04*b*h+1e-8:
         raise ValueError('Área longitudinal total excede 4% da secção nesta triagem.')
     _validate(b,h,bars,mat)
@@ -120,7 +125,7 @@ def candidate_bars(beam,candidate,cover_m,mat):
 
 
 def check_candidate_biaxial(beam,candidate,cover_m,mat,actions):
-    """Explicit symmetric perimeter layout, with minimum eccentricity screen.
+    """Explicit perimeter layout, with minimum eccentricity screen.
     For compression test both signs in any direction where the concomitant
     moment is below the minimum. This biaxial extension is conservative;
     preserve original action separately. Does not allocate torsional steel.

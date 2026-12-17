@@ -66,14 +66,26 @@ def coverage_by_element(cases,config):
 
 
 def apply_element_coverage(result,config):
-    rows,invalid=coverage_by_element(result.cases,config);lookup={(r['element'],r['kind']):r for r in rows}
+    rows,invalid=coverage_by_element(result.cases,config)
+    from .plate_field_coverage import physical_coverage
+    physical=physical_coverage(result,config)
+    if physical is not None:
+        result.mesh_audit['plate_field_coverage']=physical
+        rows=physical['nominal']+[r for r in rows if r['kind']=='beam']
+    individual=result.mesh_audit.get('individual_design')
+    if individual:
+        zones=individual.get('zone_coverage',[])
+        nominal=[dict(element=z['members'][0],kind='plate',physical_plate=z['physical'],expected=z['expected'],found=z['found'],complete=z['complete'],reason='Cobertura da zona exclusiva; zona comum sem crédito resistente.',design_eligible=False) for z in zones if not z['common']]
+        if physical is not None:physical['nominal']=nominal
+        rows=nominal+[r for r in rows if r['kind']=='beam']
+    lookup={(r['element'],r['kind']):r for r in rows}
     for r in result.design_screen:
-        s=r.get('section','');kind='beam' if s.startswith('Viga') else 'plate' if s.startswith(('x —','y —')) else None
+        s=r.get('section','');kind='beam' if s.startswith('Viga') else 'plate' if (s.startswith(('x —','y —')) or r.get('face')) else None
         if kind is None:continue
         evidence=lookup.get((r['element'],kind))
         r['element_case_coverage']=evidence
         if not evidence or not evidence['complete']:
-            r['complete']=False;r['reason']=r.get('reason','')+' Recuperação dos esforços do elemento incompleta nas variantes solicitadas.'
+            r['complete']=False;r['reason']=r.get('reason','')+' '+(evidence.get('reason') if evidence and evidence.get('reason') else 'Recuperação dos esforços do elemento incompleta nas variantes solicitadas.')
     return rows,invalid
 
 

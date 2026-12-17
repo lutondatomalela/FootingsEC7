@@ -53,8 +53,28 @@ def rectangular_joint(member, geometry, node_xy):
     return base,face
 
 
+def isolated_joint(member,geometry,node_xy,*,allow_circular=False):
+    """Explicit circular support, exact radius and rectangular pad containment.
+
+    The display polygon is inscribed and is NOT used to determine the far
+    projection or prove a hook path. bx is the documented diameter.
+    """
+    if geometry.get('column_shape')!='circular' or not allow_circular:
+        base,face=rectangular_joint(member,geometry,node_xy);return base,face,None
+    B,L,h=(float(member[k]) for k in ('B','L','h'));D=float(geometry['bx']);cover=float(geometry['c_nom'])
+    _positive(B,L,h,D,cover)
+    if any(abs(float(geometry[k])-v)>1e-8 for k,v in zip(('B','L','h'),(B,L,h))):raise ValueError('Geometria da rede difere do cadastro; confirmar implantação.')
+    angle=float(member.get('angle_deg',0.));center=_xy((member['x'],member['y']));off=_xy((geometry['column_offset_x'],geometry['column_offset_y']));p=_xy(node_xy)
+    if not isfinite(angle):raise ValueError('Rotação inválida.')
+    a=np.deg2rad(angle);R=np.array([[np.cos(a),-np.sin(a)],[np.sin(a),np.cos(a)]])
+    c=center+R@off;r=D/2
+    if np.linalg.norm(p-c)>1e-7 or abs(off[0])+r>B/2+1e-8 or abs(off[1])+r>L/2+1e-8:raise ValueError('Face circular do pilar não validada na implantação física.')
+    base=translate(rotate(box(-B/2,-L/2,B/2,L/2),angle,origin=(0,0)),*center)
+    return base,Point(c).buffer(r,quad_segs=64),r
+
+
 def screen_port(base, face, node_xy, span_direction, width_m, height_m,
-                pad_h_m, pad_cover_m, beam_cover_m, diameters_mm):
+                pad_h_m, pad_cover_m, beam_cover_m, diameters_mm, *, face_radius_m=None):
     """Bound the straight continuation beyond the far projected support plane.
 
     Upper bound over all parallel bar axes in the covered beam strip (no
@@ -72,7 +92,15 @@ def screen_port(base, face, node_xy, span_direction, width_m, height_m,
         raise ValueError('Prisma/face convexos e contidos necessários.')
     if abs(height_m-pad_h_m)>1e-8:
         raise ValueError('Alturas diferentes: é necessário definir as cotas 3D reais.')
-    far=max(float((_xy(q)-p)@u) for q in face.exterior.coords)
+    if face_radius_m is None:
+        far=max(float((_xy(q)-p)@u) for q in face.exterior.coords)
+    else:
+        _positive(face_radius_m)
+        if (np.linalg.norm(_xy((face.centroid.x,face.centroid.y))-p)>1e-7
+                or np.max(abs(np.linalg.norm(np.asarray(face.exterior.coords)-p,axis=1)-face_radius_m))>1e-8
+                or base.boundary.distance(Point(p))<face_radius_m-1e-8):
+            raise ValueError('Raio/centro do pilar circular incompatível.')
+        far=float(face_radius_m)
     length=max(float(np.linalg.norm(_xy(q)-p)) for q in base.exterior.coords)+width_m+1.
     # Distances measured in the direction into the span; full section corners
     # can meet the plate boundary at different stations in an oblique beam.

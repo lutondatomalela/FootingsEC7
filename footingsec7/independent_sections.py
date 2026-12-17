@@ -149,6 +149,10 @@ def recover(pad,case,sources,geo,materials,steel,*,all_anchor_checks=None):
         center=(geo.column_offset_x,geo.column_offset_y)[i];width=(geo.L,geo.B)[i];half=(geo.B,geo.L)[i]/2
         n=_bar_count(width,geo.c_nom,phi,spacing);As=min(n*pi*phi**2/4,float(d0['As_provided'])*width)
         if As<=0:raise ValueError('Área de aço inválida.')
+        top=steel.get(axis+'_sup',d0)
+        dt=float(top['d_mm'])/1000;pt=float(top['bar_diameter_mm']);st=float(top['bar_spacing_mm'])
+        nt=_bar_count(width,geo.c_nom,pt,st);Ast=min(nt*pi*pt**2/4,float(top['As_provided'])*width)
+        if Ast<=0 or not 0<dt<geo.h:raise ValueError('Armadura superior inválida.')
         # Do not claim anchorage for rho_l in VRd,c: comparison is explicitly
         # conditional on the longitudinal reinforcement being effectively anchored.
         vrdc=shear_resistance_vrdc(As/width,d*1000,materials)[0]*width
@@ -165,7 +169,15 @@ def recover(pad,case,sources,geo,materials,steel,*,all_anchor_checks=None):
                     r.update(status='COMPARAÇÃO — SECÇÃO INTEGRAL',M_kNm_m=r['M_kNm']/width,V_kN_m=r['V_kN']/width,
                              tension_face='inferior' if r['M_kNm']>1e-8 else 'superior' if r['M_kNm']<-1e-8 else 'sem resultante de flexão',
                              region='D — face de aplicação' if label=='face' else 'Secção a d; região D e armadura ancorada por confirmar')
-                    if case.kind=='ELU' and label=='a_d':r.update(VRd_c_kN=vrdc,shear_ratio=abs(r['V_kN'])/vrdc)
+                    if case.kind=='ELU' and label=='a_d':
+                        # Reversal: the cut is at bottom d; if upper depth differs,
+                        # keep the raw force but do not claim a critical-section check.
+                        if r['M_kNm']< -1e-8 and axis+'_sup' in steel:
+                            r.update(status='POR VERIFICAR — corte à altura útil inferior, face superior tracionada',As_credited_mm2=0.,reference=REF)
+                            if abs(dt-d)<1e-9:
+                                vr=shear_resistance_vrdc(Ast/width,dt*1000,materials)[0]*width
+                                r.update(VRd_c_kN=vr,shear_ratio=abs(r['V_kN'])/vr,As_credited_mm2=Ast)
+                        else:r.update(VRd_c_kN=vrdc,shear_ratio=abs(r['V_kN'])/vrdc)
                     if case.kind=='ELU' and label=='face' and projection<=geo.h+1e-8:
                         from .console_stm import screen_console
                         r['console_stm']=screen_console(V_kN=r['V_kN'],M_kNm=r['M_kNm'],projection_m=projection,d_mm=d*1000,As_mm2=As,materials=materials,nonnegative_pressure=r['net_pressure_nonnegative'],width_m=width,h_m=geo.h)
@@ -179,7 +191,7 @@ def recover(pad,case,sources,geo,materials,steel,*,all_anchor_checks=None):
                 for xdist in np.linspace(0.,projection,25):
                     v=_outboard(cells,net,geo,axis,side,edge-side*float(xdist))
                     upper_samples.append(dict(x_m=float(xdist),available_mm=max(0.,1000*(xdist-geo.c_nom)),M_bottom_signed_kNm=v['M_kNm']))
-            upper_anchors.append(dict(element=pad.name,axis=axis,side=side,face='superior',**check_upper_samples(upper_samples,phi_mm=phi,d_mm=d*1000,As_mm2=As,materials=materials)))
+            upper_anchors.append(dict(element=pad.name,axis=axis,side=side,face='superior',**check_upper_samples(upper_samples,phi_mm=pt,d_mm=dt*1000,As_mm2=Ast,materials=materials)))
             # EC2 9.8.2.2: straight bars from the free end, h/2 minimum.
             # If this station is within support, the original one-dimensional
             # console is not a valid external volume: leave it explicit.
@@ -215,12 +227,17 @@ def attach_independent_sections(result,config,entries,project,pads,spatial_sourc
     grouped=defaultdict(list)
     for s in spatial_sources:grouped[s.case].append(s)
     steel={r['section'][0]:r for r in result.design_screen if r.get('element')==pad.name and r.get('section','').startswith(('x —','y —')) and r.get('As_provided')}
+    individual=result.mesh_audit.get('individual_design')
+    if individual:
+        from .network_individual_design import plate_candidates
+        faces=plate_candidates(result);steel={k:faces[pad.name,k+'_inf'] for k in ('x','y') if (pad.name,k+'_inf') in faces}
+        steel.update({k+'_sup':faces[pad.name,k+'_sup'] for k in ('x','y') if (pad.name,k+'_sup') in faces})
     all_checks=defaultdict(list);successful_elu=0
     for c in result.cases:
         checkpoint()
         if c.status!='VERIFICAR':continue
         try:
-            if set(steel)!=set(('x','y')):raise ValueError('Sem duas direções de armadura candidata (ELU necessário).')
+            if set(steel)!=set(('x','y','x_sup','y_sup') if individual else ('x','y')):raise ValueError('Sem duas direções de armadura candidata (ELU necessário).')
             local_checks=defaultdict(list)
             c.horizontal_audit['independent_sections']=recover(pad,c,grouped[c.case],Geometry(**entry['geometry']),project.materials,steel,all_anchor_checks=local_checks)
             for k,values in local_checks.items():all_checks[k].extend(values)
@@ -273,6 +290,8 @@ def attach_independent_sections(result,config,entries,project,pads,spatial_sourc
         common.append(dict(element=pad.name,axis=axis,side=side,ELU_evaluated=successful_elu,ELU_expected=expected_elu,complete=expected_elu is not None and successful_elu==expected_elu and len(checks)==25*expected_elu,**detail))
     if common:
         result.mesh_audit['independent_bend_envelope']=common
+        if individual:
+            result.mesh_audit['candidate_cage']={'status':'POR VERIFICAR','reason':'Gaiola assimétrica de quatro faces: compatibilidade de dobras e arranques não demonstrada.'};return
         from .cage_geometry import audit_cage
         try:
             result.mesh_audit['candidate_cage']=audit_cage(geo,project.materials,steel,common)

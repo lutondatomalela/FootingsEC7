@@ -83,25 +83,43 @@ class NetworkFriction3D:
         for n in self.by_pad:self.for_pad(n).validate()
 
 
-def _spatial_nodal_equivalents(pads, nodes, quads, sources):
-    """Loads consistent in resultant (N, Mx, My), with bilinear QUAD shape
-    interpolation and elementwise Gauss integration for straight line sources.
-    Fails closed when a physical load falls outside its actual base.
-    """
+def _install_friction_contact(ops, method, tag, ground, moving, kn, kt, mu):
+    """Native friction elements have opposite node order. Normal axis is +Z."""
+    if method == 'Contact3D':
+        ops.element('zeroLengthContact3D', tag, moving, ground, kn, kt, mu, 0., 3)
+    elif method == 'ASDimplex':
+        ops.element('zeroLengthContactASDimplex', tag, ground, moving, kn, kt, mu,
+                    '-orient', 0., 0., 1., '-intType', 1)
+    else:
+        raise NetworkError('Elemento de contacto com atrito desconhecido.')
+
+
+def _prepare_spatial_geometry(pads,nodes,quads):
+    """Only geometry and interpolation weights; no load or material state."""
     by_name={p.name:i for i,p in enumerate(pads)}
     by_tag={n.tag:n for n in nodes}
     elements={k:[] for k in range(len(pads))}
-    for qi,(k,a,b,c,d) in enumerate(quads):
+    for qi,(k,*tags) in enumerate(quads):
         # Local projection accommodates rotated rectangular pad geometries.
         pad=pads[k];theta=radians(pad.angle_deg);ct,st=cos(theta),sin(theta)
         def local(node):
             dx=node.x-pad.x;dy=node.y-pad.y
             return (ct*dx+st*dy, -st*dx+ct*dy)
-        corners=[local(by_tag[t]) for t in (a,b,c,d)]
+        corners=[local(by_tag[t]) for t in tags]
         xs=[v[0] for v in corners];ys=[v[1] for v in corners]
-        elements[k].append((min(xs),max(xs),min(ys),max(ys),(a,b,c,d),corners,400000+qi))
-    real_areas={k:sum(n.area for n in nodes if n.pad==k) for k in range(len(pads))}
-    commands={};audit=[];trees={}
+        elements[k].append((min(xs),max(xs),min(ys),max(ys),tuple(tags),corners,400000+qi))
+    nodes_by_pad={k:[] for k in range(len(pads))}
+    for n in nodes:nodes_by_pad[n.pad].append(n)
+    real_areas={k:sum(n.area for n in rows) for k,rows in nodes_by_pad.items()}
+    return by_name,by_tag,elements,real_areas,{}, {},nodes_by_pad
+
+
+def _spatial_nodal_equivalents(pads, nodes, quads, sources, *, prepared=None):
+    """Consistent nodal loads with reusable geometric interpolation.
+    No reuse of nonlinear material state or superposition of solutions.
+    """
+    by_name,by_tag,elements,real_areas,trees,weights_cache,nodes_by_pad=prepared if prepared is not None else _prepare_spatial_geometry(pads,nodes,quads)
+    commands={};audit=[]
     def add(tag,N,Mx,My,src,fraction,shell_tag=None):
         old=commands.get(tag,(0.,)*6)
         commands[tag]=tuple(old[i]+v for i,v in enumerate((N,Mx,My,src.Hx_kN*fraction,src.Hy_kN*fraction,src.Mz_kNm*fraction)))
@@ -129,9 +147,8 @@ def _spatial_nodal_equivalents(pads, nodes, quads, sources):
         if src.shape=='area':
             if abs(src.Mx_kNm)+abs(src.My_kNm)>1e-10:
                 raise NetworkError(f'{src.source}: carga de área sem mapa de momentos; não distribuir.')
-            for n in nodes:
-                if n.pad==k:
-                    add(n.tag,src.N_kN*n.area/real_areas[k],0.,0.,src,n.area/real_areas[k])
+            for n in nodes_by_pad[k]:
+                add(n.tag,src.N_kN*n.area/real_areas[k],0.,0.,src,n.area/real_areas[k])
             continue
         theta=radians(pad.angle_deg);ct,st=cos(theta),sin(theta)
         if src.shape=='line':
@@ -143,25 +160,34 @@ def _spatial_nodal_equivalents(pads, nodes, quads, sources):
             def local(x,y):
                 dx=x-pad.x;dy=y-pad.y
                 return ct*dx+st*dy,-st*dx+ct*dy
-            samples=line_mesh(local(src.x1,src.y1),local(src.x2,src.y2),corners,trees[k])
-            # Aggregate quadrature contributions by element/node, preserving provenance.
-            integrated={}
-            for i,weights,w in samples:
-                integrated.setdefault(i,np.zeros(4))[:] += weights*w
-            for i,weights in integrated.items():
-                tags,shell=elements[k][i][4],elements[k][i][6]
-                for tag,fraction in zip(tags,weights):
-                    if fraction>1e-14:
-                        add(tag,src.N_kN*fraction,src.Mx_kNm*fraction,src.My_kNm*fraction,src,fraction,shell)
+            key=('line',k,src.x1,src.y1,src.x2,src.y2)
+            contributions=weights_cache.get(key)
+            if contributions is None:
+                samples=line_mesh(local(src.x1,src.y1),local(src.x2,src.y2),corners,trees[k])
+                # Preserve quadrature order and source/element provenance.
+                integrated={}
+                for i,weights,w in samples:
+                    integrated.setdefault(i,np.zeros(len(corners[i])))[:] += weights*w
+                contributions=[]
+                for i,weights in integrated.items():
+                    tags,shell=elements[k][i][4],elements[k][i][6]
+                    contributions.extend((tag,fraction,shell) for tag,fraction in zip(tags,weights) if fraction>1e-14)
+                weights_cache[key]=contributions
+            for tag,fraction,shell in contributions:
+                add(tag,src.N_kN*fraction,src.Mx_kNm*fraction,src.My_kNm*fraction,src,fraction,shell)
             continue
         samples=[(src.x1,src.y1,1.)]
         for x,y,w in samples:
             dx=x-pad.x;dy=y-pad.y
             lx=ct*dx+st*dy;ly=-st*dx+ct*dy
-            chosen=None
-            for xmin,xmax,ymin,ymax,tags,corners,shell in elements[k]:
+            key=('point',k,x,y)
+            chosen=weights_cache.get(key)
+            for xmin,xmax,ymin,ymax,tags,corners,shell in (() if chosen is not None else elements[k]):
                 if xmin-1e-9<=lx<=xmax+1e-9 and ymin-1e-9<=ly<=ymax+1e-9:
-                    if all(hypot(x-a,y-b)<1e-8 for (x,y),(a,b) in zip(corners,((xmin,ymin),(xmax,ymin),(xmax,ymax),(xmin,ymax)))):
+                    if len(corners)==3:
+                        from .line_load_integration import triangle_weights
+                        weights=triangle_weights(corners,(lx,ly))
+                    elif all(hypot(x-a,y-b)<1e-8 for (x,y),(a,b) in zip(corners,((xmin,ymin),(xmax,ymin),(xmax,ymax),(xmin,ymax)))):
                         u=max(0.,min(1.,(lx-xmin)/(xmax-xmin)));v=max(0.,min(1.,(ly-ymin)/(ymax-ymin)))
                         weights=((1-u)*(1-v),u*(1-v),u*v,(1-u)*v)
                     else:
@@ -172,6 +198,7 @@ def _spatial_nodal_equivalents(pads, nodes, quads, sources):
             if chosen is None:
                 raise NetworkError(f'{src.pad}: {src.source}: aplicação fora da base '
                                    f'({x:.4f}, {y:.4f}) m. Confirme a implantação local/global.')
+            weights_cache[key]=chosen
             tags,weights,shell=chosen
             for tag,shape in zip(tags,weights):
                 if shape>1e-14:
@@ -270,7 +297,7 @@ def _verify_source_nodal_transfer(pads, sources, nodal_audit):
     return {f'{pad}/{sources[index].source}[{index}]': list(values)
             for (pad, index), values in actual.items()}
 
-def _rect_mesh(pads, nx, ny, beams=(), *, conforming_cut_x_m=(), conforming_cut_y_m=(), continuity_pairs=(), adaptive=False, _seam_points=None, _seam_pass=0, strip_specs_by_pad=None, strip_mesh_audit=None):
+def _rect_mesh(pads, nx, ny, beams=(), *, conforming_cut_x_m=(), conforming_cut_y_m=(), continuity_pairs=(), adaptive=False, _seam_points=None, _seam_pass=0, strip_specs_by_pad=None, strip_mesh_audit=None, polygon_floor_divisions=32, polygon_mesh_audit=None):
     """Malha QUAD de cada base, com centros e pontas das vigas como nós reais.
 
     As linhas de grelha são inseridas nas coordenadas locais dos nós de ligação.
@@ -285,6 +312,7 @@ def _rect_mesh(pads, nx, ny, beams=(), *, conforming_cut_x_m=(), conforming_cut_
             connections[lookup[b.end]].append((i,'B',b.end_x,b.end_y))
     nodes=[];elements=[];centers=[];junctions={};areas=[]
     if strip_mesh_audit is not None:strip_mesh_audit.clear()
+    if polygon_mesh_audit is not None:polygon_mesh_audit.clear()
     strip_specs_by_pad=strip_specs_by_pad or {}
     for k,p in enumerate(pads):
         rot=radians(p.angle_deg);c,s=cos(rot),sin(rot)
@@ -320,7 +348,7 @@ def _rect_mesh(pads, nx, ny, beams=(), *, conforming_cut_x_m=(), conforming_cut_
         if is_oblique(polygon):
             if not adaptive or conforming_cut_x_m or conforming_cut_y_m or any(p.name in pair for pair in continuity_pairs) or any(b.internal_rib for b in beams):
                 raise NetworkError('Malha poligonal oblíqua: cortes conformes, nervuras e interfaces adicionais não qualificados.')
-            points,faces,weights,center,joins=fitted_polygon if fitted_polygon is not None else polygon_quads(polygon,p.B,p.L,nx,ny,positions)
+            points,faces,weights,center,joins=fitted_polygon if fitted_polygon is not None else polygon_quads(polygon,p.B,p.L,nx,ny,positions,floor_divisions=polygon_floor_divisions,audit=polygon_mesh_audit.setdefault(p.name,{}) if polygon_mesh_audit is not None else None)
             ids={}
             for i,area in sorted(weights.items()):
                 x,y=points[i];tag=len(nodes)+1;ids[i]=tag
@@ -450,7 +478,7 @@ def _rect_mesh(pads, nx, ny, beams=(), *, conforming_cut_x_m=(), conforming_cut_
                             dest.append((x,y));changed=True
         if changed:
             if _seam_pass>=10:raise NetworkError('Malha de continuidade não estabilizou; rever estações físicas.')
-            return _rect_mesh(pads,nx,ny,beams,conforming_cut_x_m=conforming_cut_x_m,conforming_cut_y_m=conforming_cut_y_m,continuity_pairs=continuity_pairs,adaptive=adaptive,_seam_points=seam_points,_seam_pass=_seam_pass+1,strip_specs_by_pad=strip_specs_by_pad,strip_mesh_audit=strip_mesh_audit)
+            return _rect_mesh(pads,nx,ny,beams,conforming_cut_x_m=conforming_cut_x_m,conforming_cut_y_m=conforming_cut_y_m,continuity_pairs=continuity_pairs,adaptive=adaptive,_seam_points=seam_points,_seam_pass=_seam_pass+1,strip_specs_by_pad=strip_specs_by_pad,strip_mesh_audit=strip_mesh_audit,polygon_floor_divisions=polygon_floor_divisions,polygon_mesh_audit=polygon_mesh_audit)
     return nodes,elements,centers,junctions
 
 
@@ -460,7 +488,7 @@ def _select_network_mesh(pads, nx, ny, beams, *, automatic=False, **kwargs):
     Retry ONLY subdivision-quality failures. Keep physical geometry, anchors,
     tolerances and loads unchanged. Never select by favorable stresses.
     """
-    from .network_polygon_mesh import PolygonMeshQualityError
+    from .network_polygon_mesh import PolygonMeshQualityError, is_oblique, polygon_seed_spacing
     if type(automatic) is not bool:
         raise NetworkError('Recuperação automática de malha: opção booleana obrigatória.')
     grids=[(nx,ny)]
@@ -471,7 +499,8 @@ def _select_network_mesh(pads, nx, ny, beams, *, automatic=False, **kwargs):
     for index,(gx,gy) in enumerate(grids):
         report('Discretização',index,len(grids),f'Malha nominal {gx} × {gy}')
         try:
-            mesh=_rect_mesh(pads,gx,gy,beams,**kwargs)
+            polygon_mesh_audit={}
+            mesh=_rect_mesh(pads,gx,gy,beams,polygon_mesh_audit=polygon_mesh_audit,**kwargs)
         except PolygonMeshQualityError as exc:
             attempts.append(dict(nx=gx,ny=gy,status='REJEITADA',reason=str(exc)))
             if not automatic:raise
@@ -483,9 +512,17 @@ def _select_network_mesh(pads, nx, ny, beams, *, automatic=False, **kwargs):
             if (gx,gy)==(nx,ny):raise NetworkError(message)
             continue
         attempts.append(dict(nx=gx,ny=gy,status='ACEITE GEOMETRICAMENTE',nodes=len(nodes),elements=len(quads)))
-        return mesh,dict(requested=[nx,ny],used=[gx,gy],automatic=automatic,
-                         recovered=(gx,gy)!=(nx,ny),attempts=attempts,
-                         scope='Admissibilidade geométrica; não demonstra convergência dos esforços.')
+        audit=dict(requested=[nx,ny],used=[gx,gy],automatic=automatic,
+                   recovered=(gx,gy)!=(nx,ny),attempts=attempts,
+                   scope='Admissibilidade geométrica; não demonstra convergência dos esforços.')
+        # For ordinary polygon generation only. Conforming strips can use a
+        # different spacing/override, so never report an inferred seed there.
+        specs=kwargs.get('strip_specs_by_pad') or {}
+        polygon_seeds={p.name:polygon_seed_spacing(p.B,p.L,gx,gy,floor_divisions=kwargs.get("polygon_floor_divisions",32)) for p in pads
+                       if not specs.get(p.name) and is_oblique(footprint_vertices(p.footprint_local,p.B,p.L))}
+        polygon_seeds.update(polygon_mesh_audit)
+        if polygon_seeds:audit['polygon_seed_spacing']=polygon_seeds
+        return mesh,audit
     raise PolygonMeshQualityError('Não foi encontrada malha poligonal admissível. Tentativas: '+
         '; '.join(f'{v["nx"]}×{v["ny"]}: {v["reason"]}' for v in attempts))
 
@@ -541,13 +578,21 @@ def solve_network_opensees(name: str, pads: Sequence[NetworkPad], beams: Sequenc
                             conforming_cut_y_m: Sequence[float] = (),
                             physical_section_options = None,
                             local_control_volumes = (),
-                            auto_mesh_recovery: bool=False, allow_independent: bool=False, discrete_strip_plans=(), conform_local_strips: bool=False, contact_policy: str='auto', response_checkpoint_dir=None, experimental_union_weight: bool=False, experimental_continuous_shell_step=None, experimental_continuous_shell_coplanar: bool=False, experimental_continuous_workers: int=1, asd_ground_dofs: int=3) -> NetworkResult:
+                            auto_mesh_recovery: bool=False, allow_independent: bool=False, discrete_strip_plans=(), conform_local_strips: bool=False, contact_policy: str='auto', response_checkpoint_dir=None, experimental_union_weight: bool=False, experimental_continuous_shell_step=None, experimental_continuous_shell_coplanar: bool=False, experimental_continuous_workers: int=1, asd_ground_dofs: int=3, case_workers: int=1, polygon_floor_divisions: int=32,experimental_continuous_joint_extension_m=None,experimental_continuous_joint_conforming=False,experimental_continuous_joint_conforming_members=None, mesh_engine="legacy_reference", native_max_nodes=15000, native_triangle_step_m=.4, diagnostic_embedded_joints=None) -> NetworkResult:
     """Analisa 2-20 fundações em 3D com placas elásticas e vigas, contacto sem tração.
 
     Hx/Hy/Mz só no modo opt-in ASDimplex, com parâmetros explícitos e auditoria 6D.
     Sem parâmetro tangencial, mantém-se ENT e bloqueio horizontal.
     Os rácios GEO/EC2 não são calculados; saída permanece VERIFICAR.
     """
+    from .network_polygon_mesh import validate_polygon_floor_divisions
+    validate_polygon_floor_divisions(polygon_floor_divisions)
+    if polygon_floor_divisions!=32 and (auto_mesh_recovery or conform_local_strips or experimental_continuous_shell_step is not None):
+        raise NetworkError('Refinamento poligonal explícito incompatível com recuperação automática, malhas de faixas conformes ou domínio contínuo experimental.')
+    if experimental_continuous_joint_conforming_members is not None and not experimental_continuous_joint_conforming:raise NetworkError("Rede T3: seleção conforme exige auditoria explícita.")
+    if experimental_continuous_joint_conforming and experimental_continuous_joint_extension_m is None:raise NetworkError("Rede T3: secções conformes exigem auditoria de ligações.")
+    if experimental_continuous_joint_extension_m is not None and experimental_continuous_shell_step is None:
+        raise NetworkError('Auditoria das ligações T3 exige modelo contínuo experimental.')
     union_audit=[]
     from .network_local_volumes import LocalVolumeSpec
     local_control_volumes=tuple(local_control_volumes)
@@ -582,6 +627,7 @@ def solve_network_opensees(name: str, pads: Sequence[NetworkPad], beams: Sequenc
     if (conforming_cut_x_m or conforming_cut_y_m) and any(abs(p.angle_deg)>1e-8 for p in pads):
         raise NetworkError('Cortes globais x apenas implementados para placas sem rotação.')
     if experimental_continuous_shell_step is not None:
+        if mesh_engine!="legacy_reference":raise NetworkError("Rede contínua legada incompatível com a seleção nativa.")
         # Opt-in raw research path only. Never fall back to overlapping beams or
         # imply old section extraction applies to the all-shell domain.
         if (experimental_continuous_shell_coplanar is not True or not experimental_union_weight or not spatial_actions or self_weight_factor!=0.
@@ -594,9 +640,18 @@ def solve_network_opensees(name: str, pads: Sequence[NetworkPad], beams: Sequenc
         from .network_continuous_solver import solve_network_continuous
         result=solve_network_continuous(name,pads,beams,loads,sources=spatial_actions,
             beam_dead_factors=beam_dead_factors,friction_contact=friction_contact,
-            step=experimental_continuous_shell_step,workers=experimental_continuous_workers,response_checkpoint_dir=response_checkpoint_dir)
+            step=experimental_continuous_shell_step,workers=experimental_continuous_workers,contact_dofs=asd_ground_dofs,response_checkpoint_dir=response_checkpoint_dir,joint_extension_m=experimental_continuous_joint_extension_m,joint_conforming=experimental_continuous_joint_conforming,joint_conforming_members=experimental_continuous_joint_conforming_members)
         result.union_audit=union_audit
         return result
+    embedded_groups=[];joint_points={}
+    if diagnostic_embedded_joints is not None:
+        if (mesh_engine!='native_mixed' or not recover_plate_sections or not spatial_actions or friction_contact is None
+                or contact_policy!='ASDimplex' or case_workers!=1 or response_checkpoint_dir is not None
+                or experimental_union_weight or continuity_pairs or discrete_strip_plans or physical_section_options is not None
+                or local_control_volumes or conforming_cut_x_m or conforming_cut_y_m or conform_local_strips):
+            raise NetworkError('Ligações interpoladas: diagnóstico nativo bruto explícito, serial, ASDimplex, sem cache ou outras restrições.')
+        from .native_joint_wrench import plan_embedded
+        embedded_groups,joint_points=plan_embedded(pads,beams,diagnostic_embedded_joints)
     weight_plan={}; weight_audit=None
     if experimental_union_weight:
         if not spatial_actions or not recover_plate_sections or self_weight_factor or local_control_volumes or physical_section_options or discrete_strip_plans or conforming_cut_x_m or conforming_cut_y_m:
@@ -606,6 +661,7 @@ def solve_network_opensees(name: str, pads: Sequence[NetworkPad], beams: Sequenc
     _validate(pads,beams,loads,grid=8,
               allow_single_merged=(bool(merged_plate_groups) or allow_independent) and len(pads)==1 and
                   all(b.internal_rib for b in beams),continuity_pairs=continuity_pairs)
+    interfaces={};mu_upper=0.
     if friction_contact is not None:
         friction_contact.validate()
         if merged_plate_groups and friction_contact.by_pad:raise NetworkError("União de áreas: contacto heterogéneo exige modelo por subdomínios; não homogeneizar.")
@@ -642,20 +698,46 @@ def solve_network_opensees(name: str, pads: Sequence[NetworkPad], beams: Sequenc
         if not spatial_actions or not recover_plate_sections:raise NetworkError("Malha de faixas: exige ações espaciais e recuperação de secções.")
         owners={m:u["name"] for u in union_audit for m in u.get("members",[])}
         for spec in discrete_strip_plans:strip_specs_by_pad.setdefault(owners.get(spec["member"],spec["member"]),[]).append(spec)
-    mesh,mesh_audit=_select_network_mesh(
+    if mesh_engine not in ("legacy_reference", "native_block2d", "native_mixed"):
+        raise NetworkError("Gerador de malha desconhecido; não há fallback.")
+    if mesh_engine in ("native_block2d","native_mixed"):
+        from .network_native_mesh import select_native_mesh, select_native_mixed
+        if auto_mesh_recovery or conform_local_strips or polygon_floor_divisions!=32:
+            raise NetworkError("Motor nativo: desativar recuperação legada e modos de malha não qualificados.")
+        if mesh_engine=="native_mixed":
+            if continuity_pairs or conforming_cut_x_m or conforming_cut_y_m or strip_specs_by_pad or local_control_volumes or physical_section_options or discrete_strip_plans or experimental_union_weight:
+                raise NetworkError("Motor misto: cortes, interfaces distintas e peso alternativo não qualificados; resultados brutos apenas.")
+            if not spatial_actions or not recover_plate_sections:raise NetworkError("Motor misto: exige ações espaciais e recuperação bruta de campos.")
+            mesh,mesh_audit=select_native_mixed(pads,nx,ny,beams,max_nodes=native_max_nodes,triangle_step_m=native_triangle_step_m,**({"diagnostic_joint_points":joint_points} if embedded_groups else {}))
+        else:
+            mesh,mesh_audit=select_native_mesh(pads,nx,ny,beams,max_nodes=native_max_nodes,conforming_cut_x_m=conforming_cut_x_m,conforming_cut_y_m=conforming_cut_y_m,continuity_pairs=continuity_pairs,strip_specs_by_pad=strip_specs_by_pad)
+    else:
+        mesh,mesh_audit=_select_network_mesh(
         pads,nx,ny,beams,automatic=auto_mesh_recovery,conforming_cut_x_m=conforming_cut_x_m,
-        conforming_cut_y_m=conforming_cut_y_m,continuity_pairs=continuity_pairs,adaptive=True,strip_specs_by_pad=strip_specs_by_pad,strip_mesh_audit=strip_mesh_audit)
+        conforming_cut_y_m=conforming_cut_y_m,continuity_pairs=continuity_pairs,adaptive=True,strip_specs_by_pad=strip_specs_by_pad,strip_mesh_audit=strip_mesh_audit,polygon_floor_divisions=polygon_floor_divisions)
     if conform_local_strips:mesh_audit["strip_conformity_plan"]=strip_mesh_audit
     nodes,quads,centers,junctions=mesh
+    if embedded_groups:
+        from .native_joint_wrench import resolve_embedded
+        embedded_groups,junctions=resolve_embedded(embedded_groups,pads,nodes,junctions)
+        mesh_audit['diagnostic_embedded_joints']=embedded_groups
+        mesh_audit['generator']+='__EMBEDDED_JOINT_DEV39_DIAGNOSTIC'
+        mesh_audit['design_eligible']=False
     from .convergence_audit import mesh_fingerprint
     mesh_audit['physical_plates']=mesh_fingerprint(pads,nodes,quads)
+    if conform_local_strips:
+        from .local_mesh_evidence import audit_normal_patches
+        patches=audit_normal_patches(pads,nodes,quads,strip_specs_by_pad)
+        if patches:mesh_audit['normal_patch_audit']=patches
     nx,ny=mesh_audit['used']
     report('Preparação MEF',detail=f'Malha {nx} × {ny}: {len(nodes)} nós, {len(quads)} elementos')
     from .network_interfaces import validated_continuity_pairs
     def is_rect(q):
+        if len(q)!=5:return False
         a,b,c,d=[nodes[t-1] for t in q[1:]]
         return abs((b.x-a.x)*(d.x-a.x)+(b.y-a.y)*(d.y-a.y))<1e-9 and hypot(a.x+c.x-b.x-d.x,a.y+c.y-b.y-d.y)<1e-8
-    adaptive_pads={q[0] for q in quads if not is_rect(q)}
+    triangle_pads={q[0] for q in quads if len(q)==4}
+    adaptive_pads={q[0] for q in quads if len(q)==5 and not is_rect(q)}
     from .network_polygon_mesh import is_oblique
     for p in pads:
         if is_oblique(p.footprint_local) and spatial_actions is None:
@@ -664,11 +746,18 @@ def solve_network_opensees(name: str, pads: Sequence[NetworkPad], beams: Sequenc
     if type(asd_ground_dofs) is not int or asd_ground_dofs not in (3,6):raise NetworkError('GDL do terreno ASDimplex: exige 3 ou 6.')
     contact_attempts=_contact_attempts(friction_contact,interface_ties,contact_policy)
     if weight_audit is not None:mesh_audit['experimental_union_weight']=weight_audit
+    # Geometry audit only: never alter loads, stiffness or numerical acceptance.
+    from .model_overlap import audit_model_overlap
+    from shapely.errors import ShapelyError
+    try:
+        mesh_audit['concrete_overlap']=audit_model_overlap(pads,beams)
+    except (NetworkError,ValueError,ArithmeticError,ShapelyError) as exc:
+        mesh_audit['concrete_overlap']=dict(status='POR VERIFICAR',scope=str(exc),volume_available=False)
     mesh_audit['contact_policy']=contact_policy
     mesh_audit['asd_ground_dofs']=asd_ground_dofs
     mesh_audit['contact_attempt_schedule']=[list(v) for v in contact_attempts]
-    if len(nodes)>8000:
-        raise NetworkError('OpenSeesPy: excedido limite experimental de 8000 nós com as linhas de ligação; reduza a malha.')
+    if len(nodes)>(native_max_nodes if mesh_engine in ("native_block2d","native_mixed") else 8000):
+        raise NetworkError("OpenSeesPy: excedido orçamento de nós definido para o gerador selecionado.")
     lookup={p.name:i for i,p in enumerate(pads)}
     rows={}
     for a in loads:
@@ -722,535 +811,62 @@ def solve_network_opensees(name: str, pads: Sequence[NetworkPad], beams: Sequenc
             recover_plate_sections=recover_plate_sections,continuity_pairs=continuity_pairs,union_audit=union_audit,
             physical_plan=physical_plan,local_control_volumes=local_control_volumes,
             discrete_strip_plans=discrete_strip_plans,conform_local_strips=conform_local_strips,
-            spatial_mode=spatial_actions is not None,contact_policy=contact_policy))
+            spatial_mode=spatial_actions is not None,contact_policy=contact_policy,
+            asd_ground_dofs=asd_ground_dofs,experimental_union_weight=experimental_union_weight,
+            conforming_cut_x_m=conforming_cut_x_m,conforming_cut_y_m=conforming_cut_y_m,
+            physical_section_options=physical_section_options))
+    if type(case_workers) is not int or not 1<=case_workers<=4:
+        raise NetworkError('Processos MEF por conjunto: exigir inteiro entre 1 e 4.')
+    context=dict(
+        adaptive_pads=adaptive_pads,
+        triangle_pads=triangle_pads,
+        asd_ground_dofs=asd_ground_dofs,
+        beam_lengths=beam_lengths,
+        beams=beams,
+        centers=centers,
+        conform_local_strips=conform_local_strips,
+        contact_attempts=contact_attempts,
+        discrete_strip_plans=discrete_strip_plans,
+        experimental_union_weight=experimental_union_weight,
+        friction_contact=friction_contact,
+        interface_ties=interface_ties,
+        interfaces=interfaces,
+        junctions=junctions,
+        diagnostic_embedded_joints=embedded_groups,
+        local_control_volumes=local_control_volumes,
+        lookup=lookup,
+        max_iterations=max_iterations,
+        mu_upper=mu_upper,
+        nodes=nodes,
+        pads=pads,
+        physical_plan=physical_plan,
+        physical_section_options=physical_section_options,
+        quads=quads,
+        recover_plate_sections=recover_plate_sections,
+        requested_conforming_x=requested_conforming_x,
+        requested_conforming_y=requested_conforming_y,
+        rib_segments=rib_segments,
+        self_weight_factor=self_weight_factor,
+        union_audit=union_audit,
+        weight_plan=weight_plan,
+    )
+    from .case_parallel import evaluate_cases
+    def tasks():
+        for index,(key,by_pad) in enumerate(sorted(rows.items())):
+            sources=spatial_by_case.get(key,[]) if spatial_actions is not None else None
+            factor=self_weight_factor if beam_dead_factors is None else beam_dead_factors[key]
+            yield (index,len(rows),key,by_pad,sources,factor)
     answers=[]
-    report('Análise MEF',0,len(rows),'A obter acesso ao motor OpenSeesPy')
-    with OPENSEES_LOCK:
-        for case_index,((case,kind),by_pad) in enumerate(sorted(rows.items())):
-            report('Análise MEF',case_index,len(rows),f'{case} · {kind} — preparação')
-            if store is not None:
-                case_inputs=dict(loads=[by_pad[k] for k in sorted(by_pad)],spatial_sources=spatial_by_case.get((case,kind)),beam_dead_factor=self_weight_factor if beam_dead_factors is None else beam_dead_factors[(case,kind)])
-                cached=store.load(case,kind,case_inputs)
-                if cached is not None:
-                    answers.append(cached)
-                    report('Análise MEF',case_index+1,len(rows),f'{case} · {kind} — resposta bruta íntegra reutilizada')
-                    continue
-            if len(by_pad)!=len(pads):
-                missing=[p.name for p in pads if p.name not in by_pad]
-                answers.append(NetworkCaseResult(case,kind,'BLOQUEADO',
-                    'Combinação concomitante incompleta: '+', '.join(missing)))
-                continue
-            if friction_contact is None and any(abs(a.Hx_kN)+abs(a.Hy_kN)+abs(a.Mz_kNm)>1e-7 for a in by_pad.values()):
-                descriptions='; '.join(f'{a.pad}: Hx={a.Hx_kN:+.3f}, Hy={a.Hy_kN:+.3f} kN, '
-                    f'Mz={a.Mz_kNm:+.3f} kNm' for a in by_pad.values()
-                    if abs(a.Hx_kN)+abs(a.Hy_kN)+abs(a.Mz_kNm)>1e-7)
-                answers.append(NetworkCaseResult(case,kind,'BLOQUEADO',
-                    'OpenSeesPy vertical 3D sem atrito/deslizamento/torção: '+descriptions))
-                continue
-            applied={}
-            for p in pads:
-                a=by_pad[p.name]
-                own=self_weight_factor*footprint_area(p)*p.h*p.gamma_kN_m3
-                gcx,gcy=footprint_centroid(p)
-                applied[p.name]=[a.N_kN+own,
-                                 a.Mx_kNm+own*(gcy-p.y),a.My_kNm+own*(gcx-p.x),
-                                 a.Hx_kN,a.Hy_kN,a.Mz_kNm]
-            distributed_weights={}; equivalent_weights={}
-            factor=self_weight_factor if beam_dead_factors is None else float(beam_dead_factors[(case,kind)])
-            if not isfinite(factor) or factor<0:raise NetworkError("Factor do peso da viga inválido.")
-            for ib,b in enumerate(beams):
-                if not b.internal_rib:
-                    if experimental_union_weight:
-                        from .network_concrete_weight import equivalent_load
-                        equivalent_weights[ib]=equivalent_load(weight_plan[ib],factor)
-                    else:distributed_weights[ib]=factor*b.b*b.h*b.gamma_kN_m3
-                    continue
-                weight=self_weight_factor*b.b*(max(0.,b.h-pads[lookup[b.start]].h) if b.internal_rib else b.h)*b.gamma_kN_m3*beam_lengths[ib]/2
-                applied[b.start][0]+=weight
-                applied[b.end][0]+=weight
-            total=sum(v[0] for v in applied.values())
-            mx=sum(applied[p.name][0]*p.y+applied[p.name][1] for p in pads)
-            my=sum(applied[p.name][0]*p.x+applied[p.name][2] for p in pads)
-            physical_sources=spatial_by_case.get((case,kind),[]) if spatial_actions is not None else None
-            physical_commands={};physical_audit=[]
-            if physical_sources is not None:
-                try:
-                    _verify_spatial_resultants(pads,physical_sources,applied)
-                    physical_commands,physical_audit=_spatial_nodal_equivalents(
-                        pads,nodes,quads,physical_sources)
-                    _verify_source_nodal_transfer(pads,physical_sources,physical_audit)
-                    # Auditar novamente os momentos após interpolação na malha.
-                    nodal={p.name:[0.]*6 for p in pads}
-                    for node in nodes:
-                        if node.tag not in physical_commands:continue
-                        aN,aMx,aMy,aHx,aHy,aMz=physical_commands[node.tag]
-                        p=pads[node.pad];acc=nodal[p.name]
-                        acc[0]+=aN
-                        acc[1]+=aMx+aN*(node.y-p.y)
-                        acc[2]+=aMy+aN*(node.x-p.x)
-                        acc[3]+=aHx;acc[4]+=aHy
-                        acc[5]+=aMz+(node.x-p.x)*aHy-(node.y-p.y)*aHx
-                    for pad in nodal:
-                        ref=applied[pad]
-                        for label,a,b in zip(('N','Mx','My','Hx','Hy','Mz'),
-                                              nodal[pad],ref):
-                            if abs(a-b)>max(1e-5,1e-7*max(abs(a),abs(b),1.)):
-                                raise NetworkError(f'{pad}: erro de consistência nodal em {label}: '
-                                                   f'{a:.6f} vs {b:.6f}.')
-                except NetworkError as exc:
-                    answers.append(NetworkCaseResult(case,kind,'BLOQUEADO',str(exc)))
-                    continue
-            # Element loads are separate from pad nodal loads and physical sources.
-            # Account for their true centroid in the independent global balance.
-            for ib,q in distributed_weights.items():
-                b=beams[ib]; pa,pb=pads[lookup[b.start]],pads[lookup[b.end]]
-                ax,ay=(b.start_x,b.start_y) if b.start_node else (pa.x,pa.y)
-                bx,by=(b.end_x,b.end_y) if b.end_node else (pb.x,pb.y)
-                W=q*beam_lengths[ib];total+=W;mx+=W*(ay+by)/2;my+=W*(ax+bx)/2
-            for ib,(_,_,ga,gb) in equivalent_weights.items():
-                b=beams[ib]; pa,pb=pads[lookup[b.start]],pads[lookup[b.end]]
-                ax,ay=(b.start_x,b.start_y) if b.start_node else (pa.x,pa.y)
-                bx,by=(b.end_x,b.end_y) if b.end_node else (pb.x,pb.y)
-                for x,y,g in ((ax,ay,ga),(bx,by,gb)):
-                    total-=g[2];mx-=g[2]*y+g[3];my+=-g[2]*x+g[4]
-            # Necessary global Coulomb bounds; never interpret them as a
-            # sufficient GEO/sliding verification. No cohesion or anchor.
-            if friction_contact is not None:
-                htx=sum(a.Hx_kN for a in by_pad.values())
-                hty=sum(a.Hy_kN for a in by_pad.values())
-                if hypot(htx,hty)>mu_upper*max(0.,total)+1e-7:
-                    answers.append(NetworkCaseResult(case,kind,'NÃO OK',
-                        'Limite NECESSÁRIO de atrito global excedido: '
-                        f'|H|={hypot(htx,hty):.3f} kN > mu*Nef='
-                        f'{mu_upper*max(0.,total):.3f} kN. '
-                        'Não existe equilíbrio sem outro mecanismo resistente demonstrado.',
-                        total_down_kN=total))
-                    continue
-                mtz=sum(a.Mz_kNm+p.x*a.Hy_kN-p.y*a.Hx_kN
-                        for p in pads for a in (by_pad[p.name],))
-                from .network_interfaces import boundary
-                max_radius=max(hypot(x,y) for p in pads for x,y in boundary(p))
-                if abs(mtz)>mu_upper*max(0.,total)*max_radius+1e-7:
-                    answers.append(NetworkCaseResult(case,kind,'NÃO OK',
-                        'Limite NECESSÁRIO torsor global excedido, sem '
-                        'mecanismo resistente demonstrado.',total_down_kN=total))
-                    continue
-            reason=_preflight_global(pads,total,mx,my)
-            if reason:
-                answers.append(NetworkCaseResult(case,kind,'NÃO OK',reason,total_down_kN=total))
-                continue
-            # IMPL-EX can leave a residual shear on newly opened contact nodes.
-            # Retry a rejected contact/convergence case from a virgin model,
-            # refining the load path; do not project or clip its reactions.
-            for attempt,(contact_method,steps) in enumerate(contact_attempts):
-                if attempt:
-                    previous=answers[-1]
-                    if previous.status=='VERIFICAR' or not any(marker in previous.reason for marker in ('Lei de atrito excedida','não convergiu no incremento','Tracção fictícia','Equilíbrio das equações nodais livres falhou','Contacto3D: lei normal incompatível')):break
-                    answers.pop()
-                report('Análise MEF',case_index,len(rows),f'{case} · {kind} — tentativa {attempt+1}: {contact_method}, {steps} incrementos')
-                ops.wipe()
-                provisional_case_index=None
-                try:
-                    ops.model('basic','-ndm',3,'-ndf',6)
-                    for k,p in enumerate(pads):
-                        ops.section('ElasticMembranePlateSection',100+k,p.Ecm_MPa*1000.,p.nu,p.h,0.)
-                    for n in nodes:
-                        ops.node(n.tag,n.x,n.y,0.)
-                        gtag=100000+n.tag
-                        if contact_method!='Contact3D':
-                            # ASDimplex transmits only three translations. ENT
-                            # retains equal 6-GDL nodes; Contact3D unchanged.
-                            ground_dofs=asd_ground_dofs if contact_method=='ASDimplex' else 6
-                            if ground_dofs==3:ops.model('basic','-ndm',3,'-ndf',3)
-                            ops.node(gtag,n.x,n.y,0.)
-                            ops.fix(gtag,*([1]*ground_dofs))
-                            if ground_dofs==3:ops.model('basic','-ndm',3,'-ndf',6)
-                        # Ground->plate: ENT resisting only negative Z displacement.
-                        if friction_contact is None:
-                            ops.uniaxialMaterial('ENT',200000+n.tag,pads[n.pad].ks_kN_m3*n.area)
-                            ops.element('zeroLength',300000+n.tag,gtag,n.tag,
-                                        '-mat',200000+n.tag,'-dir',3)
-                        elif contact_method=='Contact3D':
-                            ops.model('basic','-ndm',3,'-ndf',3)
-                            ops.node(gtag,n.x,n.y,0.)
-                            ops.fix(gtag,1,1,1)
-                            aux=700000+n.tag
-                            ops.node(aux,n.x,n.y,0.)
-                            ops.equalDOF(n.tag,aux,1,2,3)
-                            ops.element('zeroLengthContact3D',300000+n.tag,aux,gtag,
-                                        pads[n.pad].ks_kN_m3*n.area,
-                                        interfaces[pads[n.pad].name].kt_kN_m3*n.area,
-                                        interfaces[pads[n.pad].name].mu,0.,3)
-                            ops.model('basic','-ndm',3,'-ndf',6)
-                        else:
-                            ops.element('zeroLengthContactASDimplex',300000+n.tag,gtag,n.tag,
-                                        pads[n.pad].ks_kN_m3*n.area,
-                                        interfaces[pads[n.pad].name].kt_kN_m3*n.area,interfaces[pads[n.pad].name].mu,
-                                        '-orient',0.,0.,1.,'-intType',1)
-                    # Only expressly declared monolithic seams, with identical
-                    # physical boundary coordinates and conforming ShellMITC4 nodes.
-                    # Both shell patches keep their own soil tributary areas;
-                    # springs at coincident positions are in parallel, not doubled.
-                    for master,slave,foundation_a,foundation_b in interface_ties:
-                        ops.equalDOF(master,slave,1,2,3,4,5,6)
-                    for ii, (k,a,b,c,d) in enumerate(quads):
-                        ops.element('ShellMITC4',400000+ii,a,b,c,d,100+k)
-                    # Merely numerical in-plane restraints; horizontal loads are rejected.
-                    if friction_contact is None:
-                        for center in centers:
-                            ops.fix(center,1,1,0,0,0,1)
-                    ops.geomTransf('Linear',10,0.,0.,1.)
-                    rib_tags={}
-                    for ii,b in enumerate(beams):
-                        L,A,E,G,J,Iy,Iz=_beam_geometry(b,pads[lookup[b.start]],pads[lookup[b.end]])
-                        if not b.internal_rib:
-                            ops.element('elasticBeamColumn',500000+ii,junctions[ii,'A'],
-                                       junctions[ii,'B'],A,E,G,J,Iy,Iz,10)
-                            continue
-                        if A<1e-10:
-                            rib_tags[ii]=[] # Faixa de placa com espessura igual: sem betão extra.
-                            continue
-                        # A ligação à membrana da placa é imposta via offset rígido
-                        # ao centróide da secção adicional; não acrescentar a faixa
-                        # de betão já representada por ShellMITC4.
-                        offset=-b.h/2.
-                        transformation=1000+ii
-                        ops.geomTransf('Linear',transformation,0.,0.,1.,'-jntOffset',
-                                      0.,0.,offset,0.,0.,offset)
-                        rib_tags[ii]=[]
-                        for seg,(a,z) in enumerate(rib_segments[ii]):
-                            tag=600000+1000*ii+seg
-                            ops.element('elasticBeamColumn',tag,a,z,A,E,G,J,Iy,Iz,transformation)
-                            rib_tags[ii].append(tag)
-                    ops.timeSeries('Linear',1)
-                    ops.pattern('Plain',1,1)
-                    for ib,q in distributed_weights.items():
-                        if q:ops.eleLoad('-ele',500000+ib,'-type','-beamUniform',0.,-q,0.)
-                    for ib,(_,_,ga,gb) in equivalent_weights.items():
-                        for side,g in (("A",ga),("B",gb)):ops.load(junctions[ib,side],*g.tolist())
-                    if physical_sources is None:
-                        for k,p in enumerate(pads):
-                            N,Mx,My,Hx,Hy,Mz=applied[p.name]
-                            # Legado: resultante aplicada no centro da fundação.
-                            ops.load(centers[k],Hx,Hy,-N,-Mx,My,Mz)
-                    else:
-                        for tag,(N,Mx,My,Hx,Hy,Mz) in physical_commands.items():
-                            ops.load(tag,Hx,Hy,-N,-Mx,My,Mz)
-                    ops.constraints('Transformation')
-                    ops.numberer('RCM')
-                    try: ops.system('UmfPack')
-                    except Exception: ops.system('SparseGeneral','-piv')
-                    norm_tol=max(1e-7,1e-8*max(1.,abs(total),
-                        sum(abs(a.Hx_kN)+abs(a.Hy_kN) for a in by_pad.values())))
-                    ops.test('NormUnbalance',norm_tol,max_iterations)
-                    ops.algorithm('Newton')
-                    ops.integrator('LoadControl',1./steps)
-                    ops.analysis('Static')
-                    success=0
-                    iterations=0
-                    failed_step=0
-                    for step in range(1,steps+1):
-                        report('Análise MEF',case_index,len(rows),f'{case} · {kind} — {contact_method}, incremento {step}/{steps}')
-                        success=ops.analyze(1)
-                        iterations+=int(ops.testIter())
-                        if success:
-                            failed_step=step
-                            break
-                    # Contact3D updates its sliding history at commit. Re-equilibrate
-                    # at unchanged load after the last commit; acceptance still
-                    # requires the independent normal, friction and nodal audits.
-                    hold_steps=0
-                    if not success and contact_method=='Contact3D':
-                        ops.integrator('LoadControl',0.)
-                        for hold_index in range(3):
-                            report('Análise MEF',case_index,len(rows),f'{case} · reequilíbrio {hold_index+1}/3')
-                            success=ops.analyze(1);iterations+=int(ops.testIter());hold_steps+=1
-                            if success:
-                                failed_step=steps+hold_steps
-                                break
-                    if success:
-                        answers.append(NetworkCaseResult(case,kind,'NÃO OK',
-                            f'OpenSeesPy real não convergiu no incremento {failed_step}/{steps} '
-                            f'(code={success}); não publicar pressões.',
-                            total_down_kN=total,iterations=iterations))
-                        continue
-                    report('Análise MEF',case_index,len(rows),f'{case} · {kind} — recuperação e auditoria de esforços')
-                    if friction_contact is not None: ops.reactions()
-                    per_pad=[]
-                    contact_map=[]
-                    rn=rmx=rmy=0.
-                    for k,p in enumerate(pads):
-                        pnodes=[n for n in nodes if n.pad==k]
-                        ps=[];r=0.
-                        for n in pnodes:
-                            dz=float(ops.nodeDisp(n.tag,3))
-                            if not isfinite(dz):raise ArithmeticError('Deslocamento não finito no contacto.')
-                            if friction_contact is None:
-                                pressure=p.ks_kN_m3*max(0.,-dz)
-                                reaction=pressure*n.area
-                                rx=ry=0.
-                            else:
-                                ground=100000+n.tag
-                                rr=ops.nodeReaction(ground)
-                                if rr is None or len(rr)<3 or not all(isfinite(float(x)) for x in rr[:3]):
-                                    raise ArithmeticError(f'Contacto sem reacção 3D no nó {n.tag}.')
-                                rx,ry,reaction=(float(rr[0]),float(rr[1]),float(rr[2]))
-                                # Contacto transmite forças, nunca binários resistentes.
-                                if len(rr)>=6 and any(abs(float(v))>max(1e-6,1e-8*max(1.,abs(total)))
-                                                         for v in rr[3:6]):
-                                    raise ArithmeticError(f'Momento de contacto espúrio no nó {n.tag}.')
-                                ftol=max(1e-6,1e-8*max(1.,abs(total)))
-                                if reaction < -ftol:
-                                    raise ArithmeticError(f'Tracção fictícia de {reaction:.6g} kN no nó {n.tag}.')
-                                reaction=max(0.,reaction)
-                                if hypot(rx,ry)>interfaces[p.name].mu*reaction+ftol:
-                                    raise ArithmeticError(f'Lei de atrito excedida no nó {n.tag} ({p.name}): T={hypot(rx,ry):.6g} kN; μRz={interfaces[p.name].mu*reaction:.6g} kN; excesso={hypot(rx,ry)-interfaces[p.name].mu*reaction:.6g} kN; tolerância={ftol:.3g} kN. Resposta constitutiva rejeitada, não é prova de rotura global.')
-                                if contact_method=='Contact3D':
-                                    expected=p.ks_kN_m3*n.area*max(0.,-dz)
-                                    if abs(reaction-expected)>ftol:
-                                        raise ArithmeticError(f'Contacto3D: lei normal incompatível no nó {n.tag}: Rz={reaction:.6g}, Kn·max(-uz,0)={expected:.6g} kN.')
-                                pressure=reaction/n.area
-                            ps.append((pressure,reaction,n.area))
-                            contact_map.append(dict(pad=p.name,node=n.tag,x_m=n.x,y_m=n.y,
-                                                    q_effective_kPa=pressure,soil_R_kN=reaction,
-                                                    soil_Rx_kN=rx,soil_Ry_kN=ry,
-                                                    friction_ratio=(hypot(rx,ry)/(interfaces[p.name].mu*reaction)
-                                                        if friction_contact and reaction>1e-9 else 0.),
-                                                    displacement_Z_mm=1000.*dz,area_m2=n.area,
-                                                    displacement_X_mm=1000.*float(ops.nodeDisp(n.tag,1)),
-                                                    displacement_Y_mm=1000.*float(ops.nodeDisp(n.tag,2)),
-                                                    mu=interfaces[p.name].mu if friction_contact else 0.,
-                                                    kt_kN_m3=interfaces[p.name].kt_kN_m3 if friction_contact else 0.))
-                            r+=reaction
-                            rn+=reaction;rmx+=reaction*n.y;rmy+=reaction*n.x
-                        area_contact=sum(area for q,_,area in ps if q>1e-7)
-                        cf=area_contact/footprint_area(p)
-                        from .network_polygon_mesh import is_oblique
-                        dx=(min(float(ops.nodeDisp(n.tag,3)) for n in nodes if n.pad==k)
-                            if is_oblique(p.footprint_local) else float(ops.nodeDisp(centers[k],3)))
-                        rot_x=float(ops.nodeDisp(centers[k],4))
-                        rot_y=float(ops.nodeDisp(centers[k],5))
-                        status=('SEM CONTACTO — LEVANTAMENTO LOCAL' if cf<1e-8
-                                else 'CONTACTO PARCIAL' if cf<1-1e-7 else 'CONTACTO TOTAL')
-                        per_pad.append(NetworkPadResult(p.name,applied[p.name][0],r,
-                            r-applied[p.name][0],max(q for q,_,_ in ps),cf,-1000*dx,
-                            1000*rot_y,-1000*rot_x,status))
-                    errors=(rn-total,rmx-mx,rmy-my)
-                    expected_hx=sum(a.Hx_kN for a in by_pad.values())
-                    expected_hy=sum(a.Hy_kN for a in by_pad.values())
-                    expected_mz=sum(a.Mz_kNm+p.x*a.Hy_kN-p.y*a.Hx_kN
-                                    for p in pads for a in (by_pad[p.name],))
-                    ground_hx=sum(v['soil_Rx_kN'] for v in contact_map)
-                    ground_hy=sum(v['soil_Ry_kN'] for v in contact_map)
-                    ground_mz=sum(v['x_m']*v['soil_Ry_kN']-v['y_m']*v['soil_Rx_kN']
-                                  for v in contact_map)
-                    h_errors=(ground_hx+expected_hx,ground_hy+expected_hy,ground_mz+expected_mz)
-                    tolF=max(.02,.005*max(abs(total),1.))
-                    tolM=max(.03,.005*max(abs(mx),abs(my),abs(total)*max(hypot(p.x,p.y) for p in pads),1.))
-                    if (abs(errors[0])>tolF or max(abs(errors[1]),abs(errors[2]))>tolM
-                        or (friction_contact is not None and (max(abs(h_errors[0]),abs(h_errors[1]))>tolF
-                            or abs(h_errors[2])>tolM))):
-                        answers.append(NetworkCaseResult(case,kind,'NÃO OK',
-                            f'Reações OpenSeesPy não fecham equilíbrio 6D: ΔH/Mz={h_errors} (análise rejeitada).',
-                            total_down_kN=total,total_up_kN=rn,
-                            residual_N_kN=errors[0],residual_Mx_kNm=errors[1],
-                            residual_My_kNm=errors[2]))
-                        continue
-                    bf=[]
-                    rib_profiles=[]
-                    node_lookup={n.tag:n for n in nodes}
-                    for ii,b in enumerate(beams):
-                        tags=rib_tags.get(ii)
-                        if tags is not None:
-                            if tags:
-                                from .network_rib_sections import recover_embedded_rib
-                                profile=recover_embedded_rib(
-                                    ops,b,rib_segments[ii],node_lookup,element_tags=tags)
-                                profile['slab_h_m']=pads[lookup[b.start]].h
-                                profile['Ecm_MPa']=b.Ecm_MPa
-                                rib_profiles.append(profile)
-                            if tags:
-                                first=tuple(float(v) for v in ops.eleResponse(tags[0],'localForce'))
-                                last=tuple(float(v) for v in ops.eleResponse(tags[-1],'localForce'))
-                                ends=first[:6]+last[6:]
-                            else:ends=(0.,)*12 # espessura igual: a placa já representa o betão.
-                        else:
-                            ends=tuple(float(v) for v in ops.eleResponse(500000+ii,'localForce'))
-                        global_force=(tuple(float(v) for v in ops.eleResponse(500000+ii,'globalForce')) if tags is None else ())
-                        span_sections=[];span_residual=[]
-                        if tags is None:
-                            from .beam_span_actions import uniform_span_actions
-                            if ii in equivalent_weights:
-                                from .network_concrete_weight import recover_sections
-                                ea,eb,ga,gb=equivalent_weights[ii]
-                                ends=tuple(np.array(ends)-np.r_[ea,eb]);global_force=tuple(np.array(global_force)-np.r_[ga,gb])
-                                span_sections,span_residual=recover_sections(weight_plan[ii],factor,ends[:6],ends[6:])
-                            else:span_sections,span_residual=uniform_span_actions(ends[:6],ends[6:],beam_lengths[ii],distributed_weights[ii])
-                        bf.append(dict(span_sections=span_sections,span_balance_residual=span_residual,
-                            experimental_union_weight=(dict(factor=factor,volume_weight_kN=weight_plan[ii]["net_area"]*weight_plan[ii]["density"]*factor,local_polygon_wkt=weight_plan[ii]["polygon"].wkt) if ii in equivalent_weights else None),
-                            uniform_weight_kN_m=distributed_weights.get(ii),start=b.start,end=b.end,name=b.name,span_m=beam_lengths[ii],node_A=b.start_node,node_B=b.end_node,
-                            global_force_A=global_force[:6],global_force_B=global_force[6:],
-                            global_A=(b.start_x,b.start_y) if b.start_node else (pads[lookup[b.start]].x,pads[lookup[b.start]].y),
-                            global_B=(b.end_x,b.end_y) if b.end_node else (pads[lookup[b.end]].x,pads[lookup[b.end]].y),
-                            end_A=ends[:6],end_B=ends[6:],
-                            internal_rib=b.internal_rib,rib_segments=len(tags) if tags is not None else None,
-                            extra_h_m=max(0.,b.h-pads[lookup[b.start]].h) if b.internal_rib else None,
-                            convention=('Incremento elástico de betão inferior à placa; forças da nervura APENAS (não somar como resultado da faixa ShellMITC4); EC2 por verificar.'
-                                        if b.internal_rib else 'OpenSees elasticBeamColumn localForce: [N,Vy,Vz,T,My,Mz], kN/kNm; NÃO é dimensionamento EC2')))
-                    plate_elements=[];plate_sections=[];plate_warning='';rib_plate_pairs=[];adaptive_fields=[];adaptive_field_error=None
-                    if recover_plate_sections:
-                        from .network_plate_sections import recover_shell_elements, plate_cuts_for_network
-                        plate_elements=recover_shell_elements(ops,pads,nodes,quads,exclude_pads=adaptive_pads)
-                        if discrete_strip_plans and adaptive_pads:
-                            try:adaptive_fields=recover_shell_elements(ops,pads,nodes,quads,only_pads=adaptive_pads)
-                            except NetworkError as exc:adaptive_field_error=str(exc)
-                        plate_sections,unavailable=plate_cuts_for_network(
-                            pads,beams,physical_sources,plate_elements)
-                        if rib_profiles:
-                            from .network_rib_sections import rib_plate_cut_pairs
-                            for rib in rib_profiles:
-                                pairs=rib_plate_cut_pairs(rib,plate_elements,sources=physical_sources)
-                                rib_plate_pairs.extend(pairs)
-                                plate_sections.extend(p['plate_cut'] for p in pairs)
-                                unavailable.extend(p['id'] for p in pairs
-                                                   if p['status']!='TRIAGEM')
-                        if adaptive_pads:
-                            unavailable.extend(pads[k].name+': malha adaptativa — cortes EC2 não qualificados' for k in sorted(adaptive_pads))
-                        if unavailable:
-                            plate_warning=(f'{len(unavailable)} secções físicas não avaliáveis: '+
-                                           ', '.join(unavailable[:8]))
-                        else:
-                            plate_warning=('Cortes de triagem calculados; exigir convergência local e EC2. ')
-                    answers.append(NetworkCaseResult(case,kind,'VERIFICAR',
-                        f'OpenSeesPy 3D REAL: {len(nodes)} nós, {len(quads)} placas, {len(beams)} vigas, '
-                        f'{len(interface_ties)} pares de nós em continuidade declarada; '
-                        f'cargas={"espaciais rastreadas" if spatial_actions is not None else "resultantes centrais (legado)"}; ' +
-                        ('contacto vertical e horizontal acoplado com auditoria 6D; GEO/EC2 pendentes.'
-                         if friction_contact else 'contacto unilateral vertical e equilíbrio verificados. GEO/EC2 pendentes.'),
-                        per_pad,total,rn,errors[0],errors[1],errors[2],iterations,bf,contact_map,
-                        physical_audit))
-                    provisional_case_index=len(answers)-1
-                    answers[-1].plate_elements=plate_elements
-                    answers[-1].plate_sections=plate_sections
-                    answers[-1].plate_warning=plate_warning
-                    answers[-1].rib_profiles=rib_profiles
-                    answers[-1].rib_plate_pairs=rib_plate_pairs
-                    answers[-1].subdomain_balance=[]
-                    answers[-1].conforming_cuts=[]
-                    answers[-1].local_control_volumes=[]
-                    discrete_patches=[]
-                    if recover_plate_sections:
-                        if physical_sources is None:
-                            actual_nodal_loads={centers[k]:(
-                                a[3],a[4],-a[0],-a[1],a[2],a[5])
-                                for k,p in enumerate(pads) for a in (applied[p.name],)}
-                        else:
-                            actual_nodal_loads={n:(v[3],v[4],-v[0],-v[1],v[2],v[5])
-                                                for n,v in physical_commands.items()}
-                        for ib,(_,_,ga,gb) in equivalent_weights.items():
-                            for side,g in (("A",ga),("B",gb)):
-                                tag=junctions[ib,side];actual_nodal_loads[tag]=tuple(np.array(actual_nodal_loads.get(tag,(0.,)*6))+g)
-                        beam_end_nodes={i:(junctions[i,'A'],junctions[i,'B'])
-                                        for i,b in enumerate(beams) if not b.internal_rib}
-                        if rib_profiles:
-                            from .network_subdomain_balance import audit_rib_control_volumes
-                            answers[-1].subdomain_balance=audit_rib_control_volumes(
-                                ops,nodes,quads,beams,rib_tags,rib_segments,
-                                contact_map,actual_nodal_loads,
-                                external_beam_nodes=beam_end_nodes,
-                                interface_ties=interface_ties,plate_elements=plate_elements,
-                                physical_sources=physical_sources)
-                        if requested_conforming_x:
-                            from .network_conforming_cuts import recover_conforming_x_sections
-                            answers[-1].conforming_cuts = recover_conforming_x_sections(
-                                ops,nodes,quads,beams,rib_tags,rib_segments,
-                                contact_map,actual_nodal_loads,requested_conforming_x,
-                                external_beam_nodes=beam_end_nodes,
-                                physical_sources=physical_sources,interface_ties=interface_ties)
-                        if requested_conforming_y:
-                            from .network_conforming_cuts import recover_conforming_y_sections
-                            answers[-1].conforming_cuts.extend(recover_conforming_y_sections(
-                                ops,nodes,quads,beams,rib_tags,rib_segments,
-                                contact_map,actual_nodal_loads,requested_conforming_y,
-                                external_beam_nodes=beam_end_nodes,
-                                physical_sources=physical_sources,interface_ties=interface_ties))
-                        if local_control_volumes:
-                            from .network_local_volumes import recover_local_control_volumes
-                            answers[-1].local_control_volumes=recover_local_control_volumes(
-                                ops,nodes,quads,beams,rib_tags,rib_segments,
-                                contact_map,actual_nodal_loads,local_control_volumes,
-                                external_beam_nodes=beam_end_nodes,
-                                interface_ties=interface_ties,physical_sources=physical_sources,
-                                restrained_nodes=(centers if friction_contact is None else ()))
-                        if physical_section_options is not None:
-                            from .network_physical_sections import attach_recovered_cuts
-                            answers[-1].physical_section_audit=attach_recovered_cuts(
-                                physical_plan,answers[-1].conforming_cuts)
-                        from .network_nodal_equilibrium import audit_nodal_equilibrium
-                        # Only DOF 1,2,6 are artificially restrained at pad centres
-                        # when tangential soil stiffness has not been enabled.
-                        numerical_restraints = ({tag: (True, True, False, False, False, True)
-                                                 for tag in centers} if friction_contact is None else {})
-                        nodal_check = audit_nodal_equilibrium(
-                            ops,nodes,quads,beams,rib_tags,rib_segments,
-                            contact_map, actual_nodal_loads,
-                            external_beam_nodes=beam_end_nodes,
-                            restraint_dofs=numerical_restraints,
-                            interface_ties=interface_ties)
-                        answers[-1].nodal_equilibrium = nodal_check
-                        if discrete_strip_plans and nodal_check['status']=='EQUILIBRIO_NODAL_LIVRE_CONFORME':
-                            from .discrete_strip_patch import patch_audit
-                            owners={member:u['name'] for u in union_audit for member in u.get('members',[])}
-                            try:
-                                discrete_patches=patch_audit(ops,pads,nodes,quads,contact_map,actual_nodal_loads,beams,beam_end_nodes,discrete_strip_plans,owners=owners,interface_ties=interface_ties,has_friction=friction_contact is not None, physical_sources=physical_sources if conform_local_strips else None, source_nodal_rows=physical_audit if conform_local_strips else None)
-                            except (ValueError,TypeError,ArithmeticError,KeyError) as exc:
-                                discrete_patches=[{**r,'physical_element':owners.get(r['member'],r['member']),'status':'NÃO AVALIÁVEL','reason':str(exc)} for r in discrete_strip_plans]
-                        if nodal_check['status'] != 'EQUILIBRIO_NODAL_LIVRE_CONFORME':
-                            answers[-1].status = 'BLOQUEADO'
-                            answers[-1].reason = ('Equilíbrio das equações nodais livres falhou; '
-                                                  'não aceitar esforços locais antes de rever MPC, '
-                                                  'cargas e reacções. ' + answers[-1].reason)
-                    if friction_contact is not None:
-                        from .network_contact_audit import contact_metrics
-                        metrics=contact_metrics(contact_map)
-                        if metrics['peak_friction_ratio']>=.999:
-                            answers[-1].reason+=(' Atrito local saturado; redistribuição admissível se equilíbrio e lei constitutiva respeitados. Deslizamento global por verificar.')
-                        answers[-1].horizontal_audit=dict(contact_method=contact_method,increments=steps,hold_steps=hold_steps,force_x_kN=ground_hx,force_y_kN=ground_hy,
-                            torsion_z_kNm=ground_mz,residual_Hx_kN=h_errors[0],
-                            residual_Hy_kN=h_errors[1],residual_Mz_kNm=h_errors[2],
-                            **metrics, por_sapata={p.name:contact_metrics([v for v in contact_map if v['pad']==p.name]) for p in pads})
-                    if friction_contact is None:
-                        answers[-1].horizontal_audit.update(contact_method=contact_method,increments=steps,hold_steps=hold_steps)
-                    if recover_plate_sections:
-                        # Connectivity remains available even when Gauss recovery
-                        # is deliberately excluded for adaptive polygons.
-                        mesh={p.name:[] for p in pads}
-                        for k,*tags in quads:mesh[pads[k].name].append(list(tags))
-                        answers[-1].horizontal_audit['punching_mesh']=mesh
-                        if discrete_strip_plans:
-                            answers[-1].horizontal_audit['discrete_strip_patches']=discrete_patches
-                            if adaptive_fields:answers[-1].horizontal_audit['adaptive_shell_fields']=adaptive_fields
-                            if adaptive_field_error:answers[-1].horizontal_audit['adaptive_shell_field_error']=adaptive_field_error
-                        if union_audit:
-                            from dataclasses import asdict
-                            names={u['name'] for u in union_audit}
-                            answers[-1].horizontal_audit['punching_union_pads']=[asdict(p) for p in pads if p.name in names]
-                            answers[-1].horizontal_audit['punching_union_sources']=[asdict(v) for v in physical_sources if v.pad in names]
-                except CalculationCancelled:
-                    raise
-                except Exception as exc:
-                    # A falha pode ocorrer DEPOIS de adicionar o caso provisório.
-                    # Evitar uma linha VERIFICAR enganadora e caso duplicado.
-                    if provisional_case_index is not None:
-                        del answers[provisional_case_index:]
-                    answers.append(NetworkCaseResult(case,kind,'NÃO OK',
-                        f'Erro na análise OpenSeesPy real: {type(exc).__name__}: {exc}; sem aprovação.',
-                        total_down_kN=total))
-                finally:
-                    ops.wipe()
-            if store is not None and answers and (answers[-1].case,answers[-1].kind)==(case,kind):
-                store.save(answers[-1],case_inputs)
+    report('Análise MEF',0,len(rows),'A preparar execução das variantes')
+    for answer in evaluate_cases(context,tasks(),min(case_workers,max(1,len(rows))),store):
+        answers.append(answer)
+    mesh_audit['case_execution']={'requested_workers':case_workers,'workers':min(case_workers,max(1,len(rows))),
+        'variants':len(rows),'mode':'serial' if min(case_workers,len(rows))<=1 else 'processos spawn independentes',
+        'scope':'Só respostas brutas; verificações e envolventes permanecem conjuntas.'}
     if store is not None:mesh_audit['response_checkpoint']=store.audit()
+    if experimental_union_weight:
+        from .model_overlap import audit_union_energy
+        mesh_audit['overlap_energy']=audit_union_energy(answers,beams,weight_plan)
     report('Análise MEF',len(rows),len(rows),'Resolução de todas as variantes terminada')
     # Um caso bloqueado invalida a conformidade GLOBAL, mesmo que outros casos
     # tenham convergido numericamente. Nunca reduzir o estado a VERIFICAR.
@@ -1277,6 +893,13 @@ def solve_network_opensees(name: str, pads: Sequence[NetworkPad], beams: Sequenc
            if recover_plate_sections else 'Recuperação de esforços das placas não solicitada; executar auditoria local específica.'),
           'Conferir convenção de eixos XYZ das reacções de origem e combinações simultâneas antes de interpretar tracções.'
         ])
+    overlap=mesh_audit['concrete_overlap']
+    if overlap.get('nominal_duplicate_volume_m3',0.) and not experimental_union_weight:
+        res.warnings.append('Sobreposição nominal viga–placa/viga–viga: '
+            f"{overlap['nominal_duplicate_volume_m3']:.3f} m³, sob hipótese de cotas comuns. "
+            'Rever peso próprio, rigidez e geometria física; nenhum ajuste aplicado.')
+    elif overlap.get('status')=='POR VERIFICAR':
+        res.warnings.append('Diagnóstico de sobreposição geométrica indisponível: '+overlap.get('scope',''))
     if mesh_audit['recovered']:
         res.warnings.insert(0,'RECUPERAÇÃO DE MALHA: solicitada '+ '×'.join(map(str,mesh_audit['requested']))+
             '; usada '+'×'.join(map(str,mesh_audit['used']))+'. Geometria e critérios preservados; não equivale a estudo de convergência.')
@@ -1293,8 +916,584 @@ def solve_network_opensees(name: str, pads: Sequence[NetworkPad], beams: Sequenc
         res.union_audit=union_audit
         if any(is_oblique(p.footprint_local) for p in pads):
             res.warnings.append('União oblíqua experimental: assentamento = máximo descendente nodal; rotações no nó de referência interior. Cortes EC2 não qualificados; exigir convergência da malha.')
+    if mesh_engine in ("native_block2d","native_mixed"):
+        res.status="BLOQUEADO"
+        res.method=("OpenSeesPy 3.8 / malha nativa Q4/T3 + vigas 3D; Gate 4A experimental" if mesh_engine=="native_mixed" else res.method+"; malha nativa block2D (Gate 4A experimental)")
+        res.warnings.insert(0,"Malha nativa em qualificação: resultados brutos, sem crédito resistente ou aprovação estrutural.")
     return res
 
+
+
+def _solve_prepared_case(context, task, ops, spatial_geometry):
+    """One virgin native domain; geometry prepared for the full case set."""
+    adaptive_pads=context['adaptive_pads']
+    triangle_pads=context.get("triangle_pads",set())
+    asd_ground_dofs=context['asd_ground_dofs']
+    beam_lengths=context['beam_lengths']
+    beams=context['beams']
+    centers=context['centers']
+    conform_local_strips=context['conform_local_strips']
+    contact_attempts=context['contact_attempts']
+    discrete_strip_plans=context['discrete_strip_plans']
+    experimental_union_weight=context['experimental_union_weight']
+    friction_contact=context['friction_contact']
+    interface_ties=context['interface_ties']
+    interfaces=context['interfaces']
+    junctions=context['junctions']
+    embedded_groups=context.get('diagnostic_embedded_joints',[])
+    local_control_volumes=context['local_control_volumes']
+    lookup=context['lookup']
+    max_iterations=context['max_iterations']
+    mu_upper=context['mu_upper']
+    nodes=context['nodes']
+    pads=context['pads']
+    physical_plan=context['physical_plan']
+    physical_section_options=context['physical_section_options']
+    quads=context['quads']
+    recover_plate_sections=context['recover_plate_sections']
+    requested_conforming_x=context['requested_conforming_x']
+    requested_conforming_y=context['requested_conforming_y']
+    rib_segments=context['rib_segments']
+    self_weight_factor=context['self_weight_factor']
+    union_audit=context['union_audit']
+    weight_plan=context['weight_plan']
+    case_index, case_count, (case,kind), by_pad, sources, dead_factor=task
+    answers=[]
+    # Single iteration preserves all early rejection paths.
+    for _case in (None,):
+        if len(by_pad)!=len(pads):
+            missing=[p.name for p in pads if p.name not in by_pad]
+            answers.append(NetworkCaseResult(case,kind,'BLOQUEADO',
+                'Combinação concomitante incompleta: '+', '.join(missing)))
+            continue
+        if friction_contact is None and any(abs(a.Hx_kN)+abs(a.Hy_kN)+abs(a.Mz_kNm)>1e-7 for a in by_pad.values()):
+            descriptions='; '.join(f'{a.pad}: Hx={a.Hx_kN:+.3f}, Hy={a.Hy_kN:+.3f} kN, '
+                f'Mz={a.Mz_kNm:+.3f} kNm' for a in by_pad.values()
+                if abs(a.Hx_kN)+abs(a.Hy_kN)+abs(a.Mz_kNm)>1e-7)
+            answers.append(NetworkCaseResult(case,kind,'BLOQUEADO',
+                'OpenSeesPy vertical 3D sem atrito/deslizamento/torção: '+descriptions))
+            continue
+        applied={}
+        for p in pads:
+            a=by_pad[p.name]
+            own=self_weight_factor*footprint_area(p)*p.h*p.gamma_kN_m3
+            gcx,gcy=footprint_centroid(p)
+            applied[p.name]=[a.N_kN+own,
+                             a.Mx_kNm+own*(gcy-p.y),a.My_kNm+own*(gcx-p.x),
+                             a.Hx_kN,a.Hy_kN,a.Mz_kNm]
+        distributed_weights={}; equivalent_weights={}
+        factor=float(dead_factor)
+        if not isfinite(factor) or factor<0:raise NetworkError("Factor do peso da viga inválido.")
+        for ib,b in enumerate(beams):
+            if not b.internal_rib:
+                if experimental_union_weight:
+                    from .network_concrete_weight import equivalent_load
+                    equivalent_weights[ib]=equivalent_load(weight_plan[ib],factor)
+                else:distributed_weights[ib]=factor*b.b*b.h*b.gamma_kN_m3
+                continue
+            weight=self_weight_factor*b.b*(max(0.,b.h-pads[lookup[b.start]].h) if b.internal_rib else b.h)*b.gamma_kN_m3*beam_lengths[ib]/2
+            applied[b.start][0]+=weight
+            applied[b.end][0]+=weight
+        total=sum(v[0] for v in applied.values())
+        mx=sum(applied[p.name][0]*p.y+applied[p.name][1] for p in pads)
+        my=sum(applied[p.name][0]*p.x+applied[p.name][2] for p in pads)
+        physical_sources=sources
+        physical_commands={};physical_audit=[]
+        if physical_sources is not None:
+            try:
+                _verify_spatial_resultants(pads,physical_sources,applied)
+                physical_commands,physical_audit=_spatial_nodal_equivalents(
+                    pads,nodes,quads,physical_sources,prepared=spatial_geometry)
+                _verify_source_nodal_transfer(pads,physical_sources,physical_audit)
+                # Auditar novamente os momentos após interpolação na malha.
+                nodal={p.name:[0.]*6 for p in pads}
+                for node in nodes:
+                    if node.tag not in physical_commands:continue
+                    aN,aMx,aMy,aHx,aHy,aMz=physical_commands[node.tag]
+                    p=pads[node.pad];acc=nodal[p.name]
+                    acc[0]+=aN
+                    acc[1]+=aMx+aN*(node.y-p.y)
+                    acc[2]+=aMy+aN*(node.x-p.x)
+                    acc[3]+=aHx;acc[4]+=aHy
+                    acc[5]+=aMz+(node.x-p.x)*aHy-(node.y-p.y)*aHx
+                for pad in nodal:
+                    ref=applied[pad]
+                    for label,a,b in zip(('N','Mx','My','Hx','Hy','Mz'),
+                                          nodal[pad],ref):
+                        if abs(a-b)>max(1e-5,1e-7*max(abs(a),abs(b),1.)):
+                            raise NetworkError(f'{pad}: erro de consistência nodal em {label}: '
+                                               f'{a:.6f} vs {b:.6f}.')
+            except NetworkError as exc:
+                answers.append(NetworkCaseResult(case,kind,'BLOQUEADO',str(exc)))
+                continue
+        # Element loads are separate from pad nodal loads and physical sources.
+        # Account for their true centroid in the independent global balance.
+        for ib,q in distributed_weights.items():
+            b=beams[ib]; pa,pb=pads[lookup[b.start]],pads[lookup[b.end]]
+            ax,ay=(b.start_x,b.start_y) if b.start_node else (pa.x,pa.y)
+            bx,by=(b.end_x,b.end_y) if b.end_node else (pb.x,pb.y)
+            W=q*beam_lengths[ib];total+=W;mx+=W*(ay+by)/2;my+=W*(ax+bx)/2
+        for ib,(_,_,ga,gb) in equivalent_weights.items():
+            b=beams[ib]; pa,pb=pads[lookup[b.start]],pads[lookup[b.end]]
+            ax,ay=(b.start_x,b.start_y) if b.start_node else (pa.x,pa.y)
+            bx,by=(b.end_x,b.end_y) if b.end_node else (pb.x,pb.y)
+            for x,y,g in ((ax,ay,ga),(bx,by,gb)):
+                total-=g[2];mx-=g[2]*y+g[3];my+=-g[2]*x+g[4]
+        # Necessary global Coulomb bounds; never interpret them as a
+        # sufficient GEO/sliding verification. No cohesion or anchor.
+        if friction_contact is not None:
+            htx=sum(a.Hx_kN for a in by_pad.values())
+            hty=sum(a.Hy_kN for a in by_pad.values())
+            if hypot(htx,hty)>mu_upper*max(0.,total)+1e-7:
+                answers.append(NetworkCaseResult(case,kind,'NÃO OK',
+                    'Limite NECESSÁRIO de atrito global excedido: '
+                    f'|H|={hypot(htx,hty):.3f} kN > mu*Nef='
+                    f'{mu_upper*max(0.,total):.3f} kN. '
+                    'Não existe equilíbrio sem outro mecanismo resistente demonstrado.',
+                    total_down_kN=total))
+                continue
+            mtz=sum(a.Mz_kNm+p.x*a.Hy_kN-p.y*a.Hx_kN
+                    for p in pads for a in (by_pad[p.name],))
+            from .network_interfaces import boundary
+            max_radius=max(hypot(x,y) for p in pads for x,y in boundary(p))
+            if abs(mtz)>mu_upper*max(0.,total)*max_radius+1e-7:
+                answers.append(NetworkCaseResult(case,kind,'NÃO OK',
+                    'Limite NECESSÁRIO torsor global excedido, sem '
+                    'mecanismo resistente demonstrado.',total_down_kN=total))
+                continue
+        reason=_preflight_global(pads,total,mx,my)
+        if reason:
+            answers.append(NetworkCaseResult(case,kind,'NÃO OK',reason,total_down_kN=total))
+            continue
+        # IMPL-EX can leave a residual shear on newly opened contact nodes.
+        # Retry a rejected contact/convergence case from a virgin model,
+        # refining the load path; do not project or clip its reactions.
+        for attempt,(contact_method,steps) in enumerate(contact_attempts):
+            if attempt:
+                previous=answers[-1]
+                if previous.status=='VERIFICAR' or not any(marker in previous.reason for marker in ('Lei de atrito excedida','não convergiu no incremento','Tracção fictícia','Equilíbrio das equações nodais livres falhou','Contacto3D: lei normal incompatível')):break
+                answers.pop()
+            report('Análise MEF',case_index,case_count,f'{case} · {kind} — tentativa {attempt+1}: {contact_method}, {steps} incrementos')
+            ops.wipe()
+            provisional_case_index=None
+            try:
+                ops.model('basic','-ndm',3,'-ndf',6)
+                for k,p in enumerate(pads):
+                    ops.section('ElasticMembranePlateSection',100+k,p.Ecm_MPa*1000.,p.nu,p.h,0.)
+                for n in nodes:
+                    ops.node(n.tag,n.x,n.y,0.)
+                    gtag=100000+n.tag
+                    if contact_method!='Contact3D':
+                        # ASDimplex transmits only three translations. ENT
+                        # retains equal 6-GDL nodes; Contact3D unchanged.
+                        ground_dofs=asd_ground_dofs if contact_method=='ASDimplex' else 6
+                        if ground_dofs==3:ops.model('basic','-ndm',3,'-ndf',3)
+                        ops.node(gtag,n.x,n.y,0.)
+                        ops.fix(gtag,*([1]*ground_dofs))
+                        if ground_dofs==3:ops.model('basic','-ndm',3,'-ndf',6)
+                    # Ground->plate: ENT resisting only negative Z displacement.
+                    if friction_contact is None:
+                        ops.uniaxialMaterial('ENT',200000+n.tag,pads[n.pad].ks_kN_m3*n.area)
+                        ops.element('zeroLength',300000+n.tag,gtag,n.tag,
+                                    '-mat',200000+n.tag,'-dir',3)
+                    elif contact_method=='Contact3D':
+                        ops.model('basic','-ndm',3,'-ndf',3)
+                        ops.node(gtag,n.x,n.y,0.)
+                        ops.fix(gtag,1,1,1)
+                        aux=700000+n.tag
+                        ops.node(aux,n.x,n.y,0.)
+                        ops.equalDOF(n.tag,aux,1,2,3)
+                        interface = interfaces[pads[n.pad].name]
+                        _install_friction_contact(ops, 'Contact3D', 300000+n.tag, gtag, aux,
+                            pads[n.pad].ks_kN_m3*n.area, interface.kt_kN_m3*n.area, interface.mu)
+                        ops.model('basic','-ndm',3,'-ndf',6)
+                    else:
+                        interface = interfaces[pads[n.pad].name]
+                        _install_friction_contact(ops, 'ASDimplex', 300000+n.tag, gtag, n.tag,
+                            pads[n.pad].ks_kN_m3*n.area, interface.kt_kN_m3*n.area, interface.mu)
+                # Only expressly declared monolithic seams, with identical
+                # physical boundary coordinates and conforming ShellMITC4 nodes.
+                # Both shell patches keep their own soil tributary areas;
+                # springs at coincident positions are in parallel, not doubled.
+                for master,slave,foundation_a,foundation_b in interface_ties:
+                    ops.equalDOF(master,slave,1,2,3,4,5,6)
+                for ii, (k,*tags) in enumerate(quads):
+                    if len(tags)==4:ops.element("ShellMITC4",400000+ii,*tags,100+k)
+                    elif len(tags)==3:ops.element("ASDShellT3",400000+ii,*tags,100+k)
+                    else:raise NetworkError("Topologia de casca não suportada.")
+                # Merely numerical in-plane restraints; horizontal loads are rejected.
+                if friction_contact is None:
+                    for center in centers:
+                        ops.fix(center,1,1,0,0,0,1)
+                ops.geomTransf('Linear',10,0.,0.,1.)
+                for g in embedded_groups:
+                    ops.node(g['master'],*g['anchor'],0.)
+                    ops.element('ASDEmbeddedNodeElement',g['element'],g['master'],*g['retained'],'-rot','-K',g['penalty'])
+                rib_tags={}
+                for ii,b in enumerate(beams):
+                    L,A,E,G,J,Iy,Iz=_beam_geometry(b,pads[lookup[b.start]],pads[lookup[b.end]])
+                    if not b.internal_rib:
+                        ops.element('elasticBeamColumn',500000+ii,junctions[ii,'A'],
+                                   junctions[ii,'B'],A,E,G,J,Iy,Iz,10)
+                        continue
+                    if A<1e-10:
+                        rib_tags[ii]=[] # Faixa de placa com espessura igual: sem betão extra.
+                        continue
+                    # A ligação à membrana da placa é imposta via offset rígido
+                    # ao centróide da secção adicional; não acrescentar a faixa
+                    # de betão já representada por ShellMITC4.
+                    offset=-b.h/2.
+                    transformation=1000+ii
+                    ops.geomTransf('Linear',transformation,0.,0.,1.,'-jntOffset',
+                                  0.,0.,offset,0.,0.,offset)
+                    rib_tags[ii]=[]
+                    for seg,(a,z) in enumerate(rib_segments[ii]):
+                        tag=600000+1000*ii+seg
+                        ops.element('elasticBeamColumn',tag,a,z,A,E,G,J,Iy,Iz,transformation)
+                        rib_tags[ii].append(tag)
+                ops.timeSeries('Linear',1)
+                ops.pattern('Plain',1,1)
+                for ib,q in distributed_weights.items():
+                    if q:ops.eleLoad('-ele',500000+ib,'-type','-beamUniform',0.,-q,0.)
+                for ib,(_,_,ga,gb) in equivalent_weights.items():
+                    for side,g in (("A",ga),("B",gb)):ops.load(junctions[ib,side],*g.tolist())
+                if physical_sources is None:
+                    for k,p in enumerate(pads):
+                        N,Mx,My,Hx,Hy,Mz=applied[p.name]
+                        # Legado: resultante aplicada no centro da fundação.
+                        ops.load(centers[k],Hx,Hy,-N,-Mx,My,Mz)
+                else:
+                    for tag,(N,Mx,My,Hx,Hy,Mz) in physical_commands.items():
+                        ops.load(tag,Hx,Hy,-N,-Mx,My,Mz)
+                ops.constraints('Transformation')
+                ops.numberer('RCM')
+                try: ops.system('UmfPack')
+                except Exception: ops.system('SparseGeneral','-piv')
+                norm_tol=max(1e-7,1e-8*max(1.,abs(total),
+                    sum(abs(a.Hx_kN)+abs(a.Hy_kN) for a in by_pad.values())))
+                ops.test('NormUnbalance',norm_tol,max_iterations)
+                ops.algorithm('Newton')
+                ops.integrator('LoadControl',1./steps)
+                ops.analysis('Static')
+                success=0
+                iterations=0
+                failed_step=0
+                for step in range(1,steps+1):
+                    report('Análise MEF',case_index,case_count,f'{case} · {kind} — {contact_method}, incremento {step}/{steps}')
+                    success=ops.analyze(1)
+                    iterations+=int(ops.testIter())
+                    if success:
+                        failed_step=step
+                        break
+                # Contact3D updates its sliding history at commit. Re-equilibrate
+                # at unchanged load after the last commit; acceptance still
+                # requires the independent normal, friction and nodal audits.
+                hold_steps=0
+                if not success and contact_method=='Contact3D':
+                    ops.integrator('LoadControl',0.)
+                    for hold_index in range(3):
+                        report('Análise MEF',case_index,case_count,f'{case} · reequilíbrio {hold_index+1}/3')
+                        success=ops.analyze(1);iterations+=int(ops.testIter());hold_steps+=1
+                        if success:
+                            failed_step=steps+hold_steps
+                            break
+                if success:
+                    answers.append(NetworkCaseResult(case,kind,'NÃO OK',
+                        f'OpenSeesPy real não convergiu no incremento {failed_step}/{steps} '
+                        f'(code={success}); não publicar pressões.',
+                        total_down_kN=total,iterations=iterations))
+                    continue
+                report('Análise MEF',case_index,case_count,f'{case} · {kind} — recuperação e auditoria de esforços')
+                if friction_contact is not None: ops.reactions()
+                per_pad=[]
+                contact_map=[]
+                rn=rmx=rmy=0.
+                for k,p in enumerate(pads):
+                    pnodes=[n for n in nodes if n.pad==k]
+                    ps=[];r=0.
+                    for n in pnodes:
+                        dz=float(ops.nodeDisp(n.tag,3))
+                        if not isfinite(dz):raise ArithmeticError('Deslocamento não finito no contacto.')
+                        if friction_contact is None:
+                            pressure=p.ks_kN_m3*max(0.,-dz)
+                            reaction=pressure*n.area
+                            rx=ry=0.
+                        else:
+                            ground=100000+n.tag
+                            rr=ops.nodeReaction(ground)
+                            if rr is None or len(rr)<3 or not all(isfinite(float(x)) for x in rr[:3]):
+                                raise ArithmeticError(f'Contacto sem reacção 3D no nó {n.tag}.')
+                            rx,ry,reaction=(float(rr[0]),float(rr[1]),float(rr[2]))
+                            # Contacto transmite forças, nunca binários resistentes.
+                            if len(rr)>=6 and any(abs(float(v))>max(1e-6,1e-8*max(1.,abs(total)))
+                                                     for v in rr[3:6]):
+                                raise ArithmeticError(f'Momento de contacto espúrio no nó {n.tag}.')
+                            ftol=max(1e-6,1e-8*max(1.,abs(total)))
+                            if reaction < -ftol:
+                                raise ArithmeticError(f'Tracção fictícia de {reaction:.6g} kN no nó {n.tag}.')
+                            reaction=max(0.,reaction)
+                            if hypot(rx,ry)>interfaces[p.name].mu*reaction+ftol:
+                                raise ArithmeticError(f'Lei de atrito excedida no nó {n.tag} ({p.name}): T={hypot(rx,ry):.6g} kN; μRz={interfaces[p.name].mu*reaction:.6g} kN; excesso={hypot(rx,ry)-interfaces[p.name].mu*reaction:.6g} kN; tolerância={ftol:.3g} kN. Resposta constitutiva rejeitada, não é prova de rotura global.')
+                            if contact_method=='Contact3D':
+                                expected=p.ks_kN_m3*n.area*max(0.,-dz)
+                                if abs(reaction-expected)>ftol:
+                                    raise ArithmeticError(f'Contacto3D: lei normal incompatível no nó {n.tag}: Rz={reaction:.6g}, Kn·max(-uz,0)={expected:.6g} kN.')
+                            pressure=reaction/n.area
+                        ps.append((pressure,reaction,n.area))
+                        contact_map.append(dict(pad=p.name,node=n.tag,x_m=n.x,y_m=n.y,
+                                                q_effective_kPa=pressure,soil_R_kN=reaction,
+                                                soil_Rx_kN=rx,soil_Ry_kN=ry,
+                                                friction_ratio=(hypot(rx,ry)/(interfaces[p.name].mu*reaction)
+                                                    if friction_contact and reaction>1e-9 else 0.),
+                                                displacement_Z_mm=1000.*dz,area_m2=n.area,
+                                                displacement_X_mm=1000.*float(ops.nodeDisp(n.tag,1)),
+                                                displacement_Y_mm=1000.*float(ops.nodeDisp(n.tag,2)),
+                                                mu=interfaces[p.name].mu if friction_contact else 0.,
+                                                kt_kN_m3=interfaces[p.name].kt_kN_m3 if friction_contact else 0.))
+                        r+=reaction
+                        rn+=reaction;rmx+=reaction*n.y;rmy+=reaction*n.x
+                    area_contact=sum(area for q,_,area in ps if q>1e-7)
+                    cf=area_contact/footprint_area(p)
+                    from .network_polygon_mesh import is_oblique
+                    dx=(min(float(ops.nodeDisp(n.tag,3)) for n in nodes if n.pad==k)
+                        if is_oblique(p.footprint_local) else float(ops.nodeDisp(centers[k],3)))
+                    rot_x=float(ops.nodeDisp(centers[k],4))
+                    rot_y=float(ops.nodeDisp(centers[k],5))
+                    status=('SEM CONTACTO — LEVANTAMENTO LOCAL' if cf<1e-8
+                            else 'CONTACTO PARCIAL' if cf<1-1e-7 else 'CONTACTO TOTAL')
+                    per_pad.append(NetworkPadResult(p.name,applied[p.name][0],r,
+                        r-applied[p.name][0],max(q for q,_,_ in ps),cf,-1000*dx,
+                        1000*rot_y,-1000*rot_x,status))
+                errors=(rn-total,rmx-mx,rmy-my)
+                expected_hx=sum(a.Hx_kN for a in by_pad.values())
+                expected_hy=sum(a.Hy_kN for a in by_pad.values())
+                expected_mz=sum(a.Mz_kNm+p.x*a.Hy_kN-p.y*a.Hx_kN
+                                for p in pads for a in (by_pad[p.name],))
+                ground_hx=sum(v['soil_Rx_kN'] for v in contact_map)
+                ground_hy=sum(v['soil_Ry_kN'] for v in contact_map)
+                ground_mz=sum(v['x_m']*v['soil_Ry_kN']-v['y_m']*v['soil_Rx_kN']
+                              for v in contact_map)
+                h_errors=(ground_hx+expected_hx,ground_hy+expected_hy,ground_mz+expected_mz)
+                tolF=max(.02,.005*max(abs(total),1.))
+                tolM=max(.03,.005*max(abs(mx),abs(my),abs(total)*max(hypot(p.x,p.y) for p in pads),1.))
+                if (abs(errors[0])>tolF or max(abs(errors[1]),abs(errors[2]))>tolM
+                    or (friction_contact is not None and (max(abs(h_errors[0]),abs(h_errors[1]))>tolF
+                        or abs(h_errors[2])>tolM))):
+                    answers.append(NetworkCaseResult(case,kind,'NÃO OK',
+                        f'Reações OpenSeesPy não fecham equilíbrio 6D: ΔH/Mz={h_errors} (análise rejeitada).',
+                        total_down_kN=total,total_up_kN=rn,
+                        residual_N_kN=errors[0],residual_Mx_kNm=errors[1],
+                        residual_My_kNm=errors[2]))
+                    continue
+                bf=[]
+                rib_profiles=[]
+                node_lookup={n.tag:n for n in nodes}
+                for ii,b in enumerate(beams):
+                    tags=rib_tags.get(ii)
+                    if tags is not None:
+                        if tags:
+                            from .network_rib_sections import recover_embedded_rib
+                            profile=recover_embedded_rib(
+                                ops,b,rib_segments[ii],node_lookup,element_tags=tags)
+                            profile['slab_h_m']=pads[lookup[b.start]].h
+                            profile['Ecm_MPa']=b.Ecm_MPa
+                            rib_profiles.append(profile)
+                        if tags:
+                            first=tuple(float(v) for v in ops.eleResponse(tags[0],'localForce'))
+                            last=tuple(float(v) for v in ops.eleResponse(tags[-1],'localForce'))
+                            ends=first[:6]+last[6:]
+                        else:ends=(0.,)*12 # espessura igual: a placa já representa o betão.
+                    else:
+                        ends=tuple(float(v) for v in ops.eleResponse(500000+ii,'localForce'))
+                    global_force=(tuple(float(v) for v in ops.eleResponse(500000+ii,'globalForce')) if tags is None else ())
+                    span_sections=[];span_residual=[]
+                    if tags is None:
+                        from .beam_span_actions import uniform_span_actions
+                        if ii in equivalent_weights:
+                            from .network_concrete_weight import recover_sections
+                            ea,eb,ga,gb=equivalent_weights[ii]
+                            ends=tuple(np.array(ends)-np.r_[ea,eb]);global_force=tuple(np.array(global_force)-np.r_[ga,gb])
+                            span_sections,span_residual=recover_sections(weight_plan[ii],factor,ends[:6],ends[6:])
+                        else:span_sections,span_residual=uniform_span_actions(ends[:6],ends[6:],beam_lengths[ii],distributed_weights[ii])
+                    bf.append(dict(span_sections=span_sections,span_balance_residual=span_residual,
+                        experimental_union_weight=(dict(factor=factor,volume_weight_kN=weight_plan[ii]["net_area"]*weight_plan[ii]["density"]*factor,local_polygon_wkt=weight_plan[ii]["polygon"].wkt) if ii in equivalent_weights else None),
+                        uniform_weight_kN_m=distributed_weights.get(ii),start=b.start,end=b.end,name=b.name,span_m=beam_lengths[ii],node_A=b.start_node,node_B=b.end_node,
+                        global_force_A=global_force[:6],global_force_B=global_force[6:],
+                        global_A=(b.start_x,b.start_y) if b.start_node else (pads[lookup[b.start]].x,pads[lookup[b.start]].y),
+                        global_B=(b.end_x,b.end_y) if b.end_node else (pads[lookup[b.end]].x,pads[lookup[b.end]].y),
+                        end_A=ends[:6],end_B=ends[6:],
+                        internal_rib=b.internal_rib,rib_segments=len(tags) if tags is not None else None,
+                        extra_h_m=max(0.,b.h-pads[lookup[b.start]].h) if b.internal_rib else None,
+                        convention=('Incremento elástico de betão inferior à placa; forças da nervura APENAS (não somar como resultado da faixa ShellMITC4); EC2 por verificar.'
+                                    if b.internal_rib else 'OpenSees elasticBeamColumn localForce: [N,Vy,Vz,T,My,Mz], kN/kNm; NÃO é dimensionamento EC2')))
+                plate_elements=[];plate_sections=[];plate_warning='';rib_plate_pairs=[];adaptive_fields=[];adaptive_field_error=None
+                if recover_plate_sections:
+                    from .network_plate_sections import recover_shell_elements, plate_cuts_for_network
+                    plate_elements=recover_shell_elements(ops,pads,nodes,quads,exclude_pads=adaptive_pads|triangle_pads)
+                    if adaptive_pads:
+                        try:adaptive_fields=recover_shell_elements(ops,pads,nodes,quads,only_pads=adaptive_pads)
+                        except NetworkError as exc:adaptive_field_error=str(exc)
+                    triangle_fields=[]
+                    if triangle_pads:
+                        from .native_triangle_recovery import recover_native_triangles
+                        triangle_fields=recover_native_triangles(ops,pads,nodes,quads)
+                        # Keep new fields separate until every downstream Q4 consumer
+                        # is qualified. No use of partial field as design evidence.
+                        plate_sections=[];unavailable=["T3: cortes e resistência ainda não qualificados"]
+                    else:
+                        plate_sections,unavailable=plate_cuts_for_network(pads,beams,physical_sources,plate_elements)
+                    if rib_profiles:
+                        from .network_rib_sections import rib_plate_cut_pairs
+                        for rib in rib_profiles:
+                            pairs=rib_plate_cut_pairs(rib,plate_elements,sources=physical_sources)
+                            rib_plate_pairs.extend(pairs)
+                            plate_sections.extend(p['plate_cut'] for p in pairs)
+                            unavailable.extend(p['id'] for p in pairs
+                                               if p['status']!='TRIAGEM')
+                    if adaptive_pads:
+                        unavailable.extend(pads[k].name+': malha adaptativa — cortes EC2 não qualificados' for k in sorted(adaptive_pads))
+                    if unavailable:
+                        plate_warning=(f'{len(unavailable)} secções físicas não avaliáveis: '+
+                                       ', '.join(unavailable[:8]))
+                    else:
+                        plate_warning=('Cortes de triagem calculados; exigir convergência local e EC2. ')
+                answers.append(NetworkCaseResult(case,kind,'VERIFICAR',
+                    f'OpenSeesPy 3D REAL: {len(nodes)} nós, {len(quads)} placas, {len(beams)} vigas, '
+                    f'{len(interface_ties)} pares de nós em continuidade declarada; '
+                    f'cargas={"espaciais rastreadas" if sources is not None else "resultantes centrais (legado)"}; ' +
+                    ('contacto vertical e horizontal acoplado com auditoria 6D; GEO/EC2 pendentes.'
+                     if friction_contact else 'contacto unilateral vertical e equilíbrio verificados. GEO/EC2 pendentes.'),
+                    per_pad,total,rn,errors[0],errors[1],errors[2],iterations,bf,contact_map,
+                    physical_audit))
+                provisional_case_index=len(answers)-1
+                answers[-1].plate_elements=plate_elements
+                answers[-1].plate_sections=plate_sections
+                answers[-1].plate_warning=plate_warning
+                answers[-1].rib_profiles=rib_profiles
+                answers[-1].rib_plate_pairs=rib_plate_pairs
+                answers[-1].subdomain_balance=[]
+                answers[-1].conforming_cuts=[]
+                answers[-1].local_control_volumes=[]
+                discrete_patches=[]
+                if recover_plate_sections:
+                    if physical_sources is None:
+                        actual_nodal_loads={centers[k]:(
+                            a[3],a[4],-a[0],-a[1],a[2],a[5])
+                            for k,p in enumerate(pads) for a in (applied[p.name],)}
+                    else:
+                        actual_nodal_loads={n:(v[3],v[4],-v[0],-v[1],v[2],v[5])
+                                            for n,v in physical_commands.items()}
+                    for ib,(_,_,ga,gb) in equivalent_weights.items():
+                        for side,g in (("A",ga),("B",gb)):
+                            tag=junctions[ib,side];actual_nodal_loads[tag]=tuple(np.array(actual_nodal_loads.get(tag,(0.,)*6))+g)
+                    beam_end_nodes={i:(junctions[i,'A'],junctions[i,'B'])
+                                    for i,b in enumerate(beams) if not b.internal_rib}
+                    if rib_profiles:
+                        from .network_subdomain_balance import audit_rib_control_volumes
+                        answers[-1].subdomain_balance=audit_rib_control_volumes(
+                            ops,nodes,quads,beams,rib_tags,rib_segments,
+                            contact_map,actual_nodal_loads,
+                            external_beam_nodes=beam_end_nodes,
+                            interface_ties=interface_ties,plate_elements=plate_elements,
+                            physical_sources=physical_sources)
+                    if requested_conforming_x:
+                        from .network_conforming_cuts import recover_conforming_x_sections
+                        answers[-1].conforming_cuts = recover_conforming_x_sections(
+                            ops,nodes,quads,beams,rib_tags,rib_segments,
+                            contact_map,actual_nodal_loads,requested_conforming_x,
+                            external_beam_nodes=beam_end_nodes,
+                            physical_sources=physical_sources,interface_ties=interface_ties)
+                    if requested_conforming_y:
+                        from .network_conforming_cuts import recover_conforming_y_sections
+                        answers[-1].conforming_cuts.extend(recover_conforming_y_sections(
+                            ops,nodes,quads,beams,rib_tags,rib_segments,
+                            contact_map,actual_nodal_loads,requested_conforming_y,
+                            external_beam_nodes=beam_end_nodes,
+                            physical_sources=physical_sources,interface_ties=interface_ties))
+                    if local_control_volumes:
+                        from .network_local_volumes import recover_local_control_volumes
+                        answers[-1].local_control_volumes=recover_local_control_volumes(
+                            ops,nodes,quads,beams,rib_tags,rib_segments,
+                            contact_map,actual_nodal_loads,local_control_volumes,
+                            external_beam_nodes=beam_end_nodes,
+                            interface_ties=interface_ties,physical_sources=physical_sources,
+                            restrained_nodes=(centers if friction_contact is None else ()))
+                    if physical_section_options is not None:
+                        from .network_physical_sections import attach_recovered_cuts
+                        answers[-1].physical_section_audit=attach_recovered_cuts(
+                            physical_plan,answers[-1].conforming_cuts)
+                    from .network_nodal_equilibrium import audit_nodal_equilibrium
+                    # Only DOF 1,2,6 are artificially restrained at pad centres
+                    # when tangential soil stiffness has not been enabled.
+                    numerical_restraints = ({tag: (True, True, False, False, False, True)
+                                             for tag in centers} if friction_contact is None else {})
+                    nodal_check = audit_nodal_equilibrium(
+                        ops,nodes,quads,beams,rib_tags,rib_segments,
+                        contact_map, actual_nodal_loads,
+                        external_beam_nodes=beam_end_nodes,
+                        restraint_dofs=numerical_restraints,
+                        interface_ties=interface_ties,**({"diagnostic_connectors":embedded_groups} if embedded_groups else {}))
+                    answers[-1].nodal_equilibrium = nodal_check
+                    if discrete_strip_plans and nodal_check['status']=='EQUILIBRIO_NODAL_LIVRE_CONFORME':
+                        from .discrete_strip_patch import patch_audit
+                        owners={member:u['name'] for u in union_audit for member in u.get('members',[])}
+                        try:
+                            discrete_patches=patch_audit(ops,pads,nodes,quads,contact_map,actual_nodal_loads,beams,beam_end_nodes,discrete_strip_plans,owners=owners,interface_ties=interface_ties,has_friction=friction_contact is not None, physical_sources=physical_sources if conform_local_strips else None, source_nodal_rows=physical_audit if conform_local_strips else None)
+                        except (ValueError,TypeError,ArithmeticError,KeyError) as exc:
+                            discrete_patches=[{**r,'physical_element':owners.get(r['member'],r['member']),'status':'NÃO AVALIÁVEL','reason':str(exc)} for r in discrete_strip_plans]
+                    if nodal_check['status'] != 'EQUILIBRIO_NODAL_LIVRE_CONFORME':
+                        answers[-1].status = 'BLOQUEADO'
+                        answers[-1].reason = ('Equilíbrio das equações nodais livres falhou; '
+                                              'não aceitar esforços locais antes de rever MPC, '
+                                              'cargas e reacções. ' + answers[-1].reason)
+                if friction_contact is not None:
+                    from .network_contact_audit import contact_metrics
+                    metrics=contact_metrics(contact_map)
+                    if metrics['peak_friction_ratio']>=.999:
+                        answers[-1].reason+=(' Atrito local saturado; redistribuição admissível se equilíbrio e lei constitutiva respeitados. Deslizamento global por verificar.')
+                    answers[-1].horizontal_audit=dict(contact_method=contact_method,increments=steps,hold_steps=hold_steps,force_x_kN=ground_hx,force_y_kN=ground_hy,
+                        torsion_z_kNm=ground_mz,residual_Hx_kN=h_errors[0],
+                        residual_Hy_kN=h_errors[1],residual_Mz_kNm=h_errors[2],
+                        **metrics, por_sapata={p.name:contact_metrics([v for v in contact_map if v['pad']==p.name]) for p in pads})
+                if friction_contact is None:
+                    answers[-1].horizontal_audit.update(contact_method=contact_method,increments=steps,hold_steps=hold_steps)
+                if embedded_groups:
+                    from .native_joint_wrench import audit_embedded
+                    joint_audit=audit_embedded(ops,embedded_groups)
+                    answers[-1].horizontal_audit['diagnostic_embedded_joints']=joint_audit
+                    if not all(g['passed'] for g in joint_audit):
+                        answers[-1].status='BLOQUEADO';answers[-1].reason+=' Falhou auditoria da transferência 6D nas ligações interpoladas.'
+                if recover_plate_sections:
+                    # Connectivity remains available even when Gauss recovery
+                    # is deliberately excluded for adaptive polygons.
+                    mesh={p.name:[] for p in pads}
+                    for k,*tags in quads:mesh[pads[k].name].append(list(tags))
+                    answers[-1].horizontal_audit['punching_mesh']=mesh
+                    if discrete_strip_plans:
+                        answers[-1].horizontal_audit['discrete_strip_patches']=discrete_patches
+                    if adaptive_fields:answers[-1].horizontal_audit['adaptive_shell_fields']=adaptive_fields
+                    if triangle_pads:answers[-1].horizontal_audit['native_triangle_fields']=triangle_fields
+                    if adaptive_field_error:answers[-1].horizontal_audit['adaptive_shell_field_error']=adaptive_field_error
+                    if union_audit:
+                        from dataclasses import asdict
+                        names={u['name'] for u in union_audit}
+                        answers[-1].horizontal_audit['punching_union_pads']=[asdict(p) for p in pads if p.name in names]
+                        answers[-1].horizontal_audit['punching_union_sources']=[asdict(v) for v in physical_sources if v.pad in names]
+            except CalculationCancelled:
+                raise
+            except Exception as exc:
+                # A falha pode ocorrer DEPOIS de adicionar o caso provisório.
+                # Evitar uma linha VERIFICAR enganadora e caso duplicado.
+                if provisional_case_index is not None:
+                    del answers[provisional_case_index:]
+                answers.append(NetworkCaseResult(case,kind,'NÃO OK',
+                    f'Erro na análise OpenSeesPy real: {type(exc).__name__}: {exc}; sem aprovação.',
+                    total_down_kN=total))
+            finally:
+                ops.wipe()
+    if len(answers)!=1 or (answers[0].case,answers[0].kind)!=(case,kind):
+        raise NetworkError("Resposta da variante ausente ou ambígua.")
+    return answers[0]
 
 def export_conforming_cuts_csv(result: NetworkResult, filename: str) -> int:
     """Export conservative weak-equilibrium cuts; no EC2 resistance approval."""

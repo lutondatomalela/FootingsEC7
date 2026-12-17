@@ -23,13 +23,14 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from types import SimpleNamespace
 import numpy as np
-from .soil_limit import is_limit, is_sls_limit, is_uls_limit, qrd_comparison
+from .soil_limit import is_limit, is_sls_limit, is_uls_limit, qrd_comparison, is_estimated_elu, estimated_elu_comparison, estimated_elu_note
 from .data import tk, ttk, filedialog, messagebox, simpledialog
 
 from . import calc as engine
 from .data import CalculationError, Geometry, ProjectData, VERSION
 from .calc import _net_line_moments, _reduced_shear_line, design_flexural_reinforcement, _anchorage_lbd_for_stress
 from .foundation import foundation_distributed_load, shear_resistance_vrdc
+from .action_reference import base_moments
 from .wall_geometry import wall_rectangle, wall_network_bounds
 
 class ExtendedInputError(ValueError):
@@ -402,15 +403,16 @@ def _combined_resultant(ext:ExtendedProject, actions:Dict[str,Any]):
     for s in ext.supports:
         a=actions[s.node]
         N+=a.N;Hx+=a.Hx;Hy+=a.Hy;Mz+=a.Mz+s.x*a.Hy-s.y*a.Hx
-        Mx+=a.Mx - a.Hy*ext.reference_height + a.N*s.y
-        My+=a.My + a.Hx*ext.reference_height + a.N*s.x
+        mx,my=base_moments(a.Mx,a.My,a.Hx,a.Hy,ext.reference_height)
+        Mx+=mx+a.N*s.y
+        My+=my+a.N*s.x
     return dict(N=N,Hx=Hx,Hy=Hy,Mx=Mx,My=My,Mz=Mz)
 
 
 def _core_resultant(ext:ExtendedProject, actions:Dict[str,Any]):
     a=actions[ext.global_node]
-    return dict(N=a.N,Hx=a.Hx,Hy=a.Hy,
-                Mx=a.Mx-a.Hy*ext.reference_height,My=a.My+a.Hx*ext.reference_height,Mz=a.Mz)
+    mx,my=base_moments(a.Mx,a.My,a.Hx,a.Hy,ext.reference_height)
+    return dict(N=a.N,Hx=a.Hx,Hy=a.Hy,Mx=mx,My=my,Mz=a.Mz)
 
 
 def _core_line_resultants(ext: ExtendedProject):
@@ -435,9 +437,8 @@ def _core_line_resultants(ext: ExtendedProject):
             n,hx,hy=(r.N_per_m*length,r.Hx_per_m*length,r.Hy_per_m*length)
             # Os binários e forças de origem mantêm-se nos eixos globais.
             # Transformar o vetor de primeiros momentos (My,Mx) definido pelo
-            # solver de contacto, incluindo o transporte vertical ORIGINAL.
-            mx0=r.Mx_per_m*length-hy*ext.reference_height
-            my0=r.My_per_m*length+hx*ext.reference_height
+            # solver de contacto, incluindo o transporte vertical.
+            mx0,my0=base_moments(r.Mx_per_m*length,r.My_per_m*length,hx,hy,ext.reference_height)
             hx_l,hy_l=co*hx+si*hy,-si*hx+co*hy
             total['N']+=n;total['Hx']+=hx_l;total['Hy']+=hy_l
             total['Mx']+=-si*my0+co*mx0+n*y
@@ -451,9 +452,9 @@ def _strip_resultant(ext:ExtendedProject, case:LineCase):
     # A resultante é calculada no centro da base, não no centro da parede.
     L=ext.effective_wall_length
     N=case.N_per_m*L; Hx=case.Hx_per_m*L; Hy=case.Hy_per_m*L
+    mx,my=base_moments(case.Mx_per_m*L,case.My_per_m*L,Hx,Hy,ext.reference_height)
     return dict(N=N,Hx=Hx,Hy=Hy,
-                Mx=case.Mx_per_m*L - Hy*ext.reference_height + N*ext.wall_y,
-                My=case.My_per_m*L + Hx*ext.reference_height + N*ext.wall_x,
+                Mx=mx+N*ext.wall_y,My=my+N*ext.wall_x,
                 Mz=case.Mz_per_m*L + ext.wall_x*Hy - ext.wall_y*Hx)
 
 
@@ -666,6 +667,9 @@ def core_ec2_prerequisites(ext: ExtendedProject, base: ProjectData) -> List[Exte
 
 
 def calculate_extended(ext:ExtendedProject, base:Any, engine:Any)->ExtendedResult:
+    if getattr(base, "action_reference_policy", "registered")=="footing_top":
+        from dataclasses import replace
+        ext=replace(ext,reference_height=ext.h)
     if any(e.get('name')==ext.name and e.get('confirmed_point_supports') for e in getattr(base,'foundation_registry',[])):
         raise ExtendedInputError('Pilares adicionais confirmados: cálculo misto individual ainda não qualificado. Utilize o conjunto físico OpenSeesPy 3D; não omitir as ações pontuais.')
     validate_extended(ext)
@@ -715,7 +719,7 @@ def calculate_extended(ext:ExtendedProject, base:Any, engine:Any)->ExtendedResul
         methods+=['As paredes definem a geometria de transmissão de esforços; utiliza-se um nó global ou vários nós com coordenadas, conforme a entrada.',
                   'Não se calculam perímetros de punçoamento fictícios sobre retângulo envolvente do núcleo.']
     if is_limit(soil):
-        methods.append('Tensão limite fornecida: σadm somente ELS ou qRd somente ELU; sem conversões.')
+        methods.append(estimated_elu_note(soil) if is_estimated_elu(soil) else 'Tensão limite fornecida: σadm somente ELS ou qRd somente ELU; sem conversões.')
     checks=[]; results=[]
     for case,kind,resultant,raw in input_cases:
         this=[];geo_data=[]
@@ -760,7 +764,13 @@ def calculate_extended(ext:ExtendedProject, base:Any, engine:Any)->ExtendedResul
                                 this.append(_check('EC7 GEO',f'Deslizamento ({cond})',label,sr['Hd'],sr['Rtotal'],'kN','EC7 6.5.3'))
                     else:
                         this.append(ExtendedCheck('EC7 GEO','Deslizamento não demonstrado por tensão limite',label,None,None,None,'VERIFICAR','','EC7 6.5.3'))
-                        if is_uls_limit(soil):
+                        if is_estimated_elu(soil):
+                            try:
+                                cmp=estimated_elu_comparison(soil,eq["V_effective"],ext.B,ext.L,contact.centroid_x_m,contact.centroid_y_m,geo.D)
+                                this.append(ExtendedCheck("EC7 GEO — qRd estimado","Pressão efetiva / qRd estimado",label,cmp["q_ed_kpa"],cmp["q_rd_kpa"],cmp["utilization"],cmp["status"],"kPa","Hipótese do projetista; EC7 6.5.2",cmp["note"]))
+                            except ValueError as exc:
+                                this.append(ExtendedCheck("EC7 GEO — qRd estimado","Resistência pendente",label,None,None,None,"VERIFICAR","","EC7 6.5.2",str(exc)))
+                        elif is_uls_limit(soil):
                             try:
                                 cmp=qrd_comparison(soil,combination,eq['V_effective'],ext.B,ext.L,
                                                    contact.centroid_x_m,contact.centroid_y_m)

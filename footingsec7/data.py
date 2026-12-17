@@ -90,7 +90,7 @@ except ImportError:  # pragma: no cover
     ttk = None
 
 APP_NAME = "FootingsEC7"
-VERSION = "2.2.1-candidate"
+VERSION = "3.0.0"
 GAMMA_W_DEFAULT = 9.81
 EPS = 1.0e-12
 
@@ -214,6 +214,8 @@ class Soil:
     allow_elu_reference: bool = False
     elu_reference_factor: float = 1.5 # explicitamente adotado pelo projetista, não fixado pelo EC7
     sigma_adm_source: str = "" # estudo geotécnico, documento, data, ressalvas
+    estimated_elu_enabled: bool = False  # adesão explícita; distinta do legado desativado
+    estimated_elu_factor: float = 1.5  # hipótese do projetista, não coeficiente EC7
     analysis_mode: str = "both"  # drained, undrained, both
     phi_k_deg: float = 30.0
     c_k: float = 0.0
@@ -324,6 +326,9 @@ class ProjectData:
     selected_foundation_type: str = "isolated"  # organização de GUI; não altera motor
     concrete_class_label: str = ""  # designação selecionada; não modifica fck
     steel_class_label: str = ""  # ductilidade: A500 NR e A500 NR SD são distintos
+    action_reference_policy: str = "registered"  # legacy explicit reference; footing_top = h
+    network_punching_beta_mode: str = "general"  # explicit simplified comparison on connected plates
+    network_geometry_lock: Dict[str, Any] = field(default_factory=dict)  # optional audit manifest; never a calculation gate
     independent_mef_settings: Dict[str, Any] = field(default_factory=dict)  # explicit experimental whole-project route
     layers: List[SoilLayer] = field(
         default_factory=lambda: [SoilLayer(2.0, 20.0, "Camada 1"), SoilLayer(3.0, 35.0, "Camada 2")]
@@ -388,9 +393,18 @@ class ProjectData:
         p.linear_actions = dict(data.get("linear_actions", {}) or {})
         p.linear_elu_cases = str(data.get("linear_elu_cases", ""))
         p.linear_foundation_paths = [dict(x) for x in (data.get("linear_foundation_paths", []) or [])]
+        p.action_reference_policy = str(data.get('action_reference_policy','registered'))
+        if p.action_reference_policy not in ('registered','footing_top'):
+            raise CalculationError('Política de altura de referência desconhecida.')
+        p.network_punching_beta_mode = str(data.get('network_punching_beta_mode','general'))
+        if p.network_punching_beta_mode not in ('general','simplified'):
+            raise CalculationError('Método de β de rede desconhecido.')
+        from .network_geometry_lock import validate_lock
+        p.network_geometry_lock = validate_lock(data.get('network_geometry_lock',{}))
         p.independent_mef_settings = dict(data.get("independent_mef_settings", {}) or {})
         p.layers = [SoilLayer(**row) for row in data.get("layers", [])]
-        return p
+        from .action_reference import apply_top_reference
+        return apply_top_reference(p)
 
 
 

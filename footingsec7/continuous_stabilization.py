@@ -17,7 +17,7 @@ def component_comparison(a,b,floor=.1):
 
 def compare_penalty(a,b):
     """Only compare the penalty parameter on identical mesh and actions."""
-    if any(a[k]!=b[k] for k in ('case','kind','steps','properties')) or any(a['mesh'][k]!=b['mesh'][k] for k in ('geometry_sha256','mesh_sha256','elements','nodes','contact_points')) or set(a['metrics'])!=set(b['metrics']) or a['penalty_factor']==b['penalty_factor']:
+    if any(a[k]!=b[k] for k in ('case','kind','steps','properties')) or a.get('contact_dofs')!=b.get('contact_dofs') or any(a['mesh'][k]!=b['mesh'][k] for k in ('geometry_sha256','mesh_sha256','elements','nodes','contact_points')) or set(a['metrics'])!=set(b['metrics']) or a['penalty_factor']==b['penalty_factor']:
         raise NetworkError('Estabilização T3: comparação de penalização incompatível.')
     if not all(isfinite(s['penalty_factor']) and s['penalty_factor']>0 for s in (a,b)) or abs(a['beam_weight_kN']-b['beam_weight_kN'])>1e-6 or not np.allclose(a['applied_wrench'],b['applied_wrench'],rtol=1e-8,atol=1e-5) or [r['key'] for r in a['sources']]!=[r['key'] for r in b['sources']] or not np.allclose([r['wrench'] for r in a['sources']],[r['wrench'] for r in b['sources']],rtol=1e-7,atol=1e-5):
         raise NetworkError('Estabilização T3: ações/penalização incompatíveis.')

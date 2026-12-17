@@ -18,7 +18,7 @@ h3{font-size:14px}p{max-width:120ch}.report-summary{border:1px solid var(--line)
 .report-meta{display:flex;gap:12px;flex-wrap:wrap;color:var(--muted)}.report-pill{display:inline-block;border-radius:4px;padding:4px 9px;background:#ebf0f4}
 .report-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:9px;margin:15px 0}
 .report-metric{background:#fff;border:1px solid var(--line);border-radius:6px;padding:12px}
-.report-metric strong{display:block;font-size:20px;color:var(--navy)}.report-metric span{font:12px 'Segoe UI',sans-serif;color:var(--muted)}
+.report-metric strong{display:block;font-size:20px;color:var(--navy)}.report-metric span{font:12px 'Courier New',Courier,monospace;color:var(--muted)}
 .report-warning{background:#fff6ed;border-left:3px solid #bd6a35;padding:11px 15px;margin:12px 0}
 .report-nav{display:flex;flex-wrap:wrap;gap:7px;margin:15px 0}.report-nav a{color:var(--navy);border:1px solid var(--line);padding:5px 8px;border-radius:4px;text-decoration:none;font-size:12px}
 .report-nav a:hover{background:#e8f1f7}.table-scroll{max-width:100%;overflow-x:auto;border-radius:5px;margin:10px 0 22px}

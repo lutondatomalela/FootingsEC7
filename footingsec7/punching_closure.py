@@ -83,5 +83,5 @@ def audit_outer_actual(proposal,case,detail,*,error=None):
         row.update(status='POR VERIFICAR' if row['status']!='NÃO OK' else 'NÃO OK',note='Sem perímetro exterior resistente efetivo.');return
     g=max(eligible,key=lambda v:v['vEd_MPa'])
     val=max(g['vEd_MPa'],row['reference_effect_MPa'] or 0.)
-    limit=row['resistance_MPa'];pending=detail['edge'] or detail['interference'] or detail['reverse'] or any(v.get('mechanism_pending') for v in eligible)
+    limit=row['resistance_MPa'];pending=detail.get('beta_applicability_pending') or detail['edge'] or detail['interference'] or detail['reverse'] or any(v.get('mechanism_pending') for v in eligible)
     row.update(effect_MPa=val,ratio=val/limit,actual_effect_MPa=g['vEd_MPa'],actual_u_m=g['u_m'],actual_Vred_kN=g['Vred_kN'],actual_Mx_red_kNm=g['Mx_red_kNm'],actual_My_red_kNm=g['My_red_kNm'],actual_Rsoil_kN=g['Rsoil_kN'],actual_contour_kind=g['contour_kind'],status=('NÃO OK' if row['status']=='NÃO OK' or val>limit*(1+1e-4) else 'POR VERIFICAR' if pending else 'OK COMPARAÇÃO'),note='Envolvente da referência u1 e das ações efetivamente integradas; sem crédito favorável adicional. Bordos, interferências, inversão e mecanismos irregulares exigem avaliação própria.')

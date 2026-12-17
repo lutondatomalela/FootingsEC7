@@ -1,3 +1,0 @@
-# Instalação OPCIONAL, destinada a Python 3.12 em Windows/Linux/macOS.
-# A aplicação-base NÃO depende de OpenSeesPy.
-openseespy>=3.8.0.0,<4

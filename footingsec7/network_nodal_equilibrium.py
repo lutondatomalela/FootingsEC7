@@ -26,7 +26,7 @@ def _six(raw, *, label):
 def audit_nodal_equilibrium(ops, nodes, quads, beams, rib_tags, rib_segments,
                             contact_points, nodal_loads, *, external_beam_nodes,
                             restraint_dofs=None, interface_ties=(),
-                            relative_tolerance=1e-7, absolute_tolerance=1e-6):
+                            relative_tolerance=1e-7, absolute_tolerance=1e-6, diagnostic_connectors=()):
     """Compare global element nodal forces with loads+soil, for every free DOF.
 
     ``restraint_dofs`` maps structural node id to six constrained DOF flags.
@@ -41,6 +41,13 @@ def audit_nodal_equilibrium(ops, nodes, quads, beams, rib_tags, rib_segments,
     xy = {n.tag: (float(n.x), float(n.y)) for n in nodes}
     if len(xy) != len(nodes) or not xy or any(not all(isfinite(q) for q in v) for v in xy.values()):
         raise NetworkError('Equilíbrio nodal: nós duplicados ou coordenadas inválidas.')
+    soil_nodes=set(xy)
+    for g in diagnostic_connectors:
+        master=g['master'];ret=g['retained']
+        if master in xy or len(ret)!=3 or len(set(ret))!=3 or not set(ret)<=soil_nodes:raise NetworkError('Ligação interpolada com identidade inválida.')
+        actual=ops.nodeCoord(master)
+        if len(actual)!=3 or max(abs(actual[i]-g['anchor'][i]) for i in (0,1))>1e-8 or abs(actual[2])>1e-8:raise NetworkError('Âncora interpolada não coincide com o plano.')
+        xy[master]=tuple(actual[:2])
     internal = {tag: [0.] * 6 for tag in xy}
 
     def add(tag, values):
@@ -57,9 +64,10 @@ def audit_nodal_equilibrium(ops, nodes, quads, beams, rib_tags, rib_segments,
             item for j in range(expected // 6)
             for item in _six(raw[6*j:6*(j+1)], label=f'{tag}:{name}:{j}'))
 
-    for k, (_, a, b, c, d) in enumerate(quads):
-        force = response(400000+k, 'forces', 24)
-        for j, tag in enumerate((a, b, c, d)):
+    for k, (_, *tags) in enumerate(quads):
+        if len(tags) not in (3,4):raise NetworkError('Equilíbrio nodal: topologia de casca desconhecida.')
+        force = response(400000+k, 'forces', 6*len(tags))
+        for j, tag in enumerate(tags):
             add(tag, force[j*6:j*6+6])
     for index, beam in enumerate(beams):
         tags = rib_tags.get(index)
@@ -76,15 +84,23 @@ def audit_nodal_equilibrium(ops, nodes, quads, beams, rib_tags, rib_segments,
             force = response(tag, 'globalForce', 12)
             add(a, force[:6]);add(b, force[6:])
 
+    for g in diagnostic_connectors:
+        tag=g['element'];ns=[g['master'],*g['retained']]
+        if list(ops.eleNodes(tag))!=ns:raise NetworkError('Conectividade da ligação interpolada inválida.')
+        f=_six(ops.eleForce(tag)[:6],label=f'ligação:{tag}:master')
+        raw=ops.eleForce(tag)
+        if len(raw)!=24:raise NetworkError('Ligação interpolada sem 24 forças nodais.')
+        for j,t in enumerate(ns):add(t,_six(raw[6*j:6*j+6],label=f'ligação:{tag}:{j}'))
     soil = {}
     for row in contact_points:
         tag = row['node']
-        if tag in soil or tag not in xy:
+        if tag in soil or tag not in soil_nodes:
             raise NetworkError('Equilíbrio nodal: contacto duplicado ou nó desconhecido.')
         soil[tag] = _six((row['soil_Rx_kN'], row['soil_Ry_kN'],
                           row['soil_R_kN'], 0., 0., 0.), label=f'solo:{tag}')
-    if set(soil) != set(xy):
+    if set(soil) != soil_nodes:
         raise NetworkError('Equilíbrio nodal: reacções de contacto incompletas.')
+    for tag in set(xy)-soil_nodes:soil[tag]=(0.,)*6
     for tag, force in nodal_loads.items():
         if tag not in xy:
             raise NetworkError('Equilíbrio nodal: carga em nó desconhecido.')
@@ -140,6 +156,7 @@ def audit_nodal_equilibrium(ops, nodes, quads, beams, rib_tags, rib_segments,
                         'NAO_CONFORME_EQUILIBRIO_NODAL'),
                 free_equations_checked=total_tested,
                 tied_groups=sum(len(tags)>1 for tags in groups.values()),
+                diagnostic_connector_count=len(diagnostic_connectors),
                 constrained_equations_excluded=sum(6-len([k for k in range(6) if not any(
                     fixed.get(t,(False,)*6)[k] for t in tags)]) for tags in groups.values()),
                 max_free_force_residual_kN=max_force,

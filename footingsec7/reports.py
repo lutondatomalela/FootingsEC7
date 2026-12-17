@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from types import SimpleNamespace
 import numpy as np
-from .soil_limit import is_sls_limit, is_uls_limit, limit_description
+from .soil_limit import is_sls_limit, is_uls_limit, limit_description, is_estimated_elu, estimated_elu_note
 from .data import tk, ttk, filedialog, messagebox, simpledialog
 
 from .data import APP_NAME, CalculationError, CalculationResult, Check, ReactionRow, VERSION
@@ -159,8 +159,8 @@ def result_to_html(result: CalculationResult) -> str:
     p, g, m, s = result.project, result.project.geometry, result.project.materials, result.project.soil
     if is_sls_limit(s):
         soil_summary_html=(f"<b>Modo:</b> Tensão limite — σadm (ELS)<br>σadm = {s.sigma_adm_kpa:.2f} kPa<br>"
-            f"Tipo = {html.escape(s.sigma_adm_type)}<br>Fonte: {html.escape(s.sigma_adm_source or 'Não indicada')}<br>"
-            "ELU GEO não demonstrado; sem conversão automática.")
+            f"Tipo = {html.escape(s.sigma_adm_type)}<br>Fonte: {html.escape(s.sigma_adm_source or 'Não indicada')}<br>" +
+            (html.escape(estimated_elu_note(s)) if is_estimated_elu(s) else "ELU GEO não demonstrado; sem conversão automática."))
     elif is_uls_limit(s):
         soil_summary_html=(f"<b>Modo:</b> Tensão limite — qRd (ELU)<br>qRd = {s.q_rd_kpa:.2f} kPa<br>"
             f"Âmbito = {html.escape(s.q_rd_scope or 'Não indicado')}<br>"
@@ -222,7 +222,7 @@ def result_to_html(result: CalculationResult) -> str:
     document = f"""<!doctype html>
 <html lang='pt'><head><meta charset='utf-8'><title>{html.escape(p.project_name)} - FootingsEC7</title>
 <style>
-body{{font-family:'Courier New',Courier,monospace;margin:28px;color:#1b1f23;font-size:11px;line-height:1.35}}
+body{{font-family:'Courier New',Courier,monospace;margin:28px;color:#1b1f23;font-size:11px;line-height:1.5}}
 h1{{font-size:22px;margin-bottom:6px}}h2{{font-size:15px;margin-top:24px;border-bottom:1px solid #8c959f;padding-bottom:4px}}
 table{{border-collapse:collapse;width:100%;margin:8px 0}}th,td{{border:1px solid #9aa4ad;padding:5px;vertical-align:top}}
 th{{background:#e8edf2;text-align:left}}.ok{{font-weight:bold;color:#116329}}.nãook{{font-weight:bold;color:#b42318}}.verificar{{font-weight:bold;color:#9a6700}}.informativo{{font-weight:bold;color:#475569}}
@@ -309,7 +309,7 @@ def export_pdf(result: CalculationResult, path: str) -> None:
     styles["Heading2"].fontSize = 11
     styles["Heading3"].fontSize = 9
     styles["BodyText"].fontSize = 7.5
-    styles["BodyText"].leading = 9.5
+    styles["BodyText"].leading = 11.25
 
     doc = SimpleDocTemplate(
         path, pagesize=landscape(A4), rightMargin=12*mm, leftMargin=12*mm,
@@ -337,8 +337,8 @@ def export_pdf(result: CalculationResult, path: str) -> None:
     story.append(geometry_drawing(g))
     if is_sls_limit(s):
         soil_report=(f"Modo: σadm — ELS\nσadm = {s.sigma_adm_kpa:.2f} kPa\n"
-            f"Tipo = {s.sigma_adm_type}\nFonte = {s.sigma_adm_source or 'Não indicada'}\n"
-            "ELU: não demonstrado por σadm")
+            f"Tipo = {s.sigma_adm_type}\nFonte = {s.sigma_adm_source or 'Não indicada'}\n" +
+            (estimated_elu_note(s) if is_estimated_elu(s) else "ELU: não demonstrado por σadm"))
     elif is_uls_limit(s):
         soil_report=(f"Modo: qRd — ELU\nqRd = {s.q_rd_kpa:.2f} kPa\n"
             f"Combinações = {s.q_rd_scope or 'Não indicadas'}\nFonte = {s.q_rd_source or 'Não indicada'}\n"
@@ -628,7 +628,7 @@ def export_xlsx(result: CalculationResult, path: str) -> None:
     summary_values = [
         ("B", g.B, "m"), ("L", g.L, "m"), ("h", g.h, "m"), ("Profundidade D", g.D, "m"),
         ("Pilar bx", g.bx, "m"), ("Pilar ly", g.ly, "m"), ("fck", m.fck, "MPa"), ("fyk", m.fyk, "MPa"),
-        *(([("Método", "Tensão limite ELS", ""),("σadm",s.sigma_adm_kpa,"kPa"),("Tipo de σadm",s.sigma_adm_type,"")]
+        *(([("Método", "Tensão limite ELS", ""),("σadm",s.sigma_adm_kpa,"kPa"),("Tipo de σadm",s.sigma_adm_type,"")]+([("Hipótese ELU",estimated_elu_note(s),"")] if is_estimated_elu(s) else [])
              if is_sls_limit(s) else
              [("Método","Tensão limite ELU",""),("qRd",s.q_rd_kpa,"kPa"),("Âmbito de qRd",s.q_rd_scope,"")]
              if is_uls_limit(s) else

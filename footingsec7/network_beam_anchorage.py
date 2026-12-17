@@ -40,7 +40,7 @@ def connected_ray_length(poly,point,direction,*,tol=1e-8):
     return float(end)
 
 
-def screen_end(base,endpoint,axis,side,beam,candidate,mat,*,beam_cover_m,pad_cover_m,pad_h_m,support_face=None):
+def screen_end(base,endpoint,axis,side,beam,candidate,mat,*,beam_cover_m,pad_cover_m,pad_h_m,support_face=None,support_radius_m=None):
     point=np.asarray(endpoint,float);u=np.asarray(axis,float)
     if point.shape!=(2,) or u.shape!=(2,) or not np.isfinite(np.r_[point,u]).all() or np.linalg.norm(u)<1e-10 or side not in ('A','B'):
         raise ValueError('Ligação de viga inválida.')
@@ -54,7 +54,14 @@ def screen_end(base,endpoint,axis,side,beam,candidate,mat,*,beam_cover_m,pad_cov
     # The conservative far-face plane is common to all parallel bars.
     # No projection of a partly unsupported or unknown support is credited.
     plane=None
-    if face_ok:plane=max(0.,max(float((np.asarray(x)-point)@out) for x in support_face.exterior.coords))
+    if face_ok:
+        if support_radius_m is not None:
+            if not isfinite(support_radius_m) or support_radius_m<=0 or np.linalg.norm(np.asarray([support_face.centroid.x,support_face.centroid.y])-point)>1e-7:
+                raise ValueError('Raio/centro do pilar circular inválido.')
+            if not base.buffer(1e-8).covers(Point(point).buffer(support_radius_m,quad_segs=64)):
+                raise ValueError('Pilar circular fora da sapata.')
+            plane=float(support_radius_m)
+        else:plane=max(0.,max(float((np.asarray(x)-point)@out) for x in support_face.exterior.coords))
     details=[]
     for i,(y,z,A) in enumerate(bars,1):
         p=point+v*y/1000.;z_ok=abs(z)/1000.+margin<=pad_h_m/2+1e-8

@@ -23,9 +23,10 @@ def _base_z(e,coords):
     g=e['geometry'] if e['kind']=='isolated' else e['extended']
     return sum(zs)/len(zs)-float(g.get('action_height_above_base',g.get('reference_height',g['h'])))
 
-def continuity_candidates(registry,coords):
+def continuity_candidates(registry,coords,*,scope=None):
     """Find real intersections/edges; missing coordinates cannot create a tie."""
-    from shapely.geometry import Polygon
+    from shapely.geometry import Polygon, box
+    from shapely.strtree import STRtree
     from .network_interfaces import boundary
     declared=set(); custom={}
     for e in registry:
@@ -45,7 +46,20 @@ def continuity_candidates(registry,coords):
             pads.append((p,z,poly))
         except (ValueError,TypeError,KeyError) as exc:warnings.append(f'{e["name"]}: {exc}')
     out=[]
-    for (a,za,pa),(b,zb,pb) in combinations(pads,2):
+    # Broad phase: expanded bounding boxes, then the original exact predicates.
+    # Preserve deterministic registry order and the original 20 mm tolerance.
+    scope=None if scope is None else set(scope)
+    if not pads:return out,warnings
+    index=STRtree([p[2] for p in pads])
+    pairs=set()
+    for i,(a,za,pa) in enumerate(pads):
+        if scope is not None and a.name not in scope:continue
+        x0,y0,x1,y1=pa.bounds
+        for j in index.query(box(x0-.020000001,y0-.020000001,x1+.020000001,y1+.020000001)):
+            j=int(j)
+            if i!=j:pairs.add(tuple(sorted((i,j))))
+    for i,j in sorted(pairs):
+        a,za,pa=pads[i];b,zb,pb=pads[j]
         if frozenset((a.name,b.name)) in declared:continue
         area=pa.intersection(pb).area;edge=pa.boundary.intersection(pb.boundary).length;distance=pa.distance(pb)
         if area<=1e-8 and edge<=1e-8 and distance>0.02:continue
@@ -117,10 +131,24 @@ def add_confirmed_continuity(registry,coords,pairs,*,ks,kt,mu,reference,nx=8,ny=
         derive_component(candidate,coords,entry) # validate consolidation, not solver qualification
     return candidate
 
-def synchronize_all(registry,coords):
+def selection_scope(registry, selected=None):
+    """Expand named physical selections to confirmed connected components."""
+    physical=physical_entries(registry);names={e['name'] for e in physical}
+    requested=names if selected is None else set(selected)
+    if not requested or not requested<=names:raise CalculationError('Seleção sem fundações físicas válidas.')
+    scope=set(requested)
+    for e in physical:
+        if e['name'] not in requested:continue
+        for source in connected_sources(registry,e):scope.update(member_names(source))
+    return scope
+
+
+def synchronize_all(registry,coords,*,selected=None):
     """Preview supported stale geometry corrections on copy; fail safely otherwise."""
     candidate=deepcopy(registry);changed=[];errors=[];seen=set()
+    scope=selection_scope(candidate,selected)
     for e in physical_entries(candidate):
+        if e['name'] not in scope:continue
         sources=connected_sources(candidate,e);key=tuple(s['name'] for s in sources)
         if not key or key in seen:continue
         seen.add(key)
@@ -133,51 +161,60 @@ def plan_project(project, selected=None):
     """One job per connected component. Errors affect the component, not others.
     No duplicate reactions across jobs; explicit alternatives must be resolved.
     """
+    from .action_reference import apply_top_reference
+    apply_top_reference(project)
     registry=project.foundation_registry
     physical=physical_entries(registry); names={e['name'] for e in physical}
+    scope=selection_scope(registry,selected)
     bynode={}
     for e in physical:
         for n in e['nodes']:
-            if n in bynode:raise CalculationError(f'Nó {n} partilhado por {bynode[n]} e {e["name"]}; selecione uma solução física única no cadastro.')
-            bynode[n]=e['name']
-    # Alternatives and legacy are not silently treated as physical components.
-    legacy=[e['name'] for e in registry if e['kind']=='strap']
-    if legacy:raise CalculationError('Converter as ligações antigas para 3D: '+', '.join(legacy))
-    issues,_=continuity_candidates(registry,project.node_coordinates)
+            bynode.setdefault(n,set()).add(e['name'])
+    conflicts={n:owners for n,owners in bynode.items() if len(owners)>1}
+    legacy=[e for e in registry if e['kind']=='strap']
+    issues,_=continuity_candidates(registry,project.node_coordinates,scope=scope)
     overlaps=[r for r in issues if r["kind"]=="overlap" and r["base_delta_m"]<=1e-5]
     jobs=[];seen=set();selected=set(selected) if selected is not None else names
-    if not selected or not selected<=names:raise CalculationError('Seleção sem fundações físicas válidas.')
     for e in physical:
         if e['name'] not in selected or e['name'] in seen:continue
         sources=connected_sources(registry,e)
         group={n for s in sources for n in member_names(s)} or {e['name']}
         seen.update(group)
         try:
+            duplicate=[f'{n}: {", ".join(sorted(owners))}' for n,owners in conflicts.items() if owners&group]
+            if duplicate:raise CalculationError('Nós partilhados entre fundações: '+'; '.join(duplicate))
+            nodes={n for item in physical if item['name'] in group for n in item['nodes']}
+            old=[x['name'] for x in legacy if nodes.intersection(x.get('nodes',[]))]
+            if old:raise CalculationError('Converter as ligações antigas para 3D: '+', '.join(old))
             unresolved=[r for r in overlaps if {r['a'],r['b']}&group]
             if unresolved:raise CalculationError('Sobreposição coplanar por confirmar: '+', '.join(r['a']+' / '+r['b'] for r in unresolved))
             entry=derive_component(registry,project.node_coordinates,e) if sources else e
-            if sources:entry=install_component(registry,entry)
+            if sources:
+                if entry['network'].get('analysis_engine')!='opensees3d':raise CalculationError('Modelo anterior: converter para OpenSeesPy 3D antes do cálculo.')
+                entry=install_component(registry,entry)
             jobs.append(dict(entry=entry,members=sorted(group),error=''))
         except (ValueError,KeyError,TypeError) as exc:
             jobs.append(dict(entry=None,members=sorted(group),error=str(exc)))
     return jobs
 
-def calculate_job(project,entry):
+def calculate_job(project,entry,*,response_checkpoint_dir=None,case_workers=1):
     from .batch import node_project_from_batch
     from . import calc,extended,network_catalog
-    if entry['kind']=='network':return network_catalog.solve_registered_network(entry['network'],project.foundation_registry,project)
+    if entry['kind']=='network':return network_catalog.solve_registered_network(entry['network'],project.foundation_registry,project,response_checkpoint_dir=response_checkpoint_dir,case_workers=case_workers)
     if project.independent_mef_settings.get('enabled') is True and entry['kind'] in ('isolated','combined','strip','core'):
         from .independent_mef import configured_independent
-        return network_catalog.solve_registered_network(configured_independent(entry,project),project.foundation_registry,project)
+        return network_catalog.solve_registered_network(configured_independent(entry,project),project.foundation_registry,project,response_checkpoint_dir=response_checkpoint_dir,case_workers=case_workers)
     if entry['kind']=='isolated':
         p=node_project_from_batch(project,entry['nodes'][0]);p.geometry=Geometry(**entry['geometry']);p.foundation_name=entry['name'];return calc.calculate_project(p)
     ext=extended.ExtendedProject.from_dict(entry['extended']);ext.name=entry['name'];return extended.calculate_extended(ext,project,calc)
 
 def result_status(result):return getattr(result,'overall_status',getattr(result,'status','VERIFICAR'))
 
-def calculate_jobs(project,jobs,progress=None,cancel=None,stage_progress=None):
-    from .project_export import foundation_input_fingerprint
+def calculate_jobs(project,jobs,progress=None,cancel=None,stage_progress=None,*,response_checkpoint_dir=None,case_workers=1):
+    from .project_export import foundation_input_fingerprint, _FingerprintContext
+    from time import perf_counter
     from .calculation_progress import calculation_progress, CalculationCancelled, report, checkpoint
+    context=_FingerprintContext(project)
     for i,job in enumerate(jobs,1):
         if cancel is not None and cancel.is_set():break
         entry=job['entry'];name=entry['name'] if entry else ', '.join(job['members'])
@@ -185,12 +222,16 @@ def calculate_jobs(project,jobs,progress=None,cancel=None,stage_progress=None):
         if job['error']:
             yield dict(job,result=None,signature=None);continue
         try:
-            signature=foundation_input_fingerprint(project,entry)
+            started=perf_counter()
+            signature=foundation_input_fingerprint(project,entry,_context=context)
+            fingerprint_s=perf_counter()-started
             with calculation_progress(stage_progress,cancel):
                 report('Preparação do modelo',detail=name)
-                r=calculate_job(project,entry)
+                options={"response_checkpoint_dir":response_checkpoint_dir} if response_checkpoint_dir is not None else {}
+                if case_workers!=1:options["case_workers"]=case_workers
+                r=calculate_job(project,entry,**options)
                 checkpoint()
-            yield dict(job,result=r,signature=signature)
+            yield dict(job,result=r,signature=signature,timings_s={"fingerprint":fingerprint_s,"total":perf_counter()-started})
         except CalculationCancelled:
             break
         except Exception as exc:yield dict(job,result=None,signature=None,error=f'{type(exc).__name__}: {exc}')
@@ -210,9 +251,20 @@ def element_rows(job):
             qs=[v['contact']['qmax'] for c in r.cases if c.kind.startswith('ELS') for v in c.geo];w=None
         return [dict(name=e['name'],type='Sapata',state=result_status(r),q=max(qs,default=None),w=w,M=None,V=None,T=None,detail='Cálculo individual; consultar memória para combinação e base da pressão.')]
 
-    if r.mesh_audit.get('coverage',{}).get('variant_identity_ok') is False:
-        return [dict(name=n,type='Sapata',state='BLOQUEADO',q=None,w=None,M=None,V=None,T=None,detail='Cobertura de variantes inválida; recalcular antes de utilizar a envolvente.') for n in members]
+    from .variant_coverage import result_inventory
+    if result_inventory(r)['invalid']:
+        elements=[(n,'Sapata') for n in members]+[(b['name'],'Viga') for b in e.get('network',{}).get('beams',[])]+[(u['name'],'União física') for u in r.union_audit]
+        return [dict(name=n,type=t,state='BLOQUEADO',q=None,w=None,M=None,V=None,T=None,detail='Cobertura de variantes inválida; recalcular antes de utilizar a envolvente.') for n,t in elements]
     accepted=[c for c in r.cases if c.status=='VERIFICAR'];els=[c for c in accepted if c.kind.startswith('ELS')];elu=[c for c in accepted if c.kind=='ELU'];n_els=sum(c.kind.startswith('ELS') for c in r.cases);n_elu=sum(c.kind=='ELU' for c in r.cases)
+    # Report the full expected registry even when the solve was a sample.
+    expected=r.mesh_audit.get('coverage',{}).get('expected_variant_ids')
+    if expected and all(isinstance(v,(tuple,list)) and len(v)==2 for v in expected):
+        n_els=sum(str(v[1]).startswith('ELS') for v in expected);n_elu=sum(v[1]=='ELU' for v in expected)
+    candidate_bad={}
+    for c in accepted:
+        for v in c.horizontal_audit.get('ec2_candidate_checks',[]):
+            if v.get('status')=='CANDIDATO DESFAVORÁVEL':
+                name=v.get('element');candidate_bad[name]=candidate_bad.get(name,0)+1
     out=[]
     from .network_summary import maximum_downward_by_pad
     downward=[(c,maximum_downward_by_pad(c)) for c in els]
@@ -226,21 +278,22 @@ def element_rows(job):
         pressure=[v for c in els for n,v in c.horizontal_audit.get('els_pressure',{}).items() if n==name]
         checks=local_checks(name)
         state='NÃO OK' if any(v['status']=='NÃO OK' for v in pressure+checks) else ('VERIFICAR' if accepted else 'BLOQUEADO')
-        note=f'ELS {len(els)}/{n_els}; ELU {len(elu)}/{n_elu}; w máx. nodal; GEO/EC2 por verificar.' if ps else 'Sem envolvente ELS individual; consultar união física / casos rejeitados.'
+        note=f'Conjunto: {r.status}; ELS {len(els)}/{n_els}; ELU {len(elu)}/{n_elu}; w máx. nodal; GEO/EC2 por verificar.' if ps else 'Sem envolvente ELS individual; consultar união física / casos rejeitados.'
         if checks:
             failed=[v for v in checks if v['status']=='NÃO OK']
             if failed:note+=f' {len(failed)} comparações GEO/ELS desfavoráveis.'
         if pressure:
             gov=max(pressure,key=lambda v:v['ratio']);note+=f' σadm ({gov["basis"]}): {gov["q_kPa"]:.2f}/{gov["limit_kPa"]:.2f} kPa.'
+        if candidate_bad.get(name):note+=f' {candidate_bad[name]} comparações EC2 desfavoráveis para candidatos (não adotados).'
         out.append(dict(name=name,type='Sapata',state=state,q=max((p.q_max_kPa for p in ps),default=None),w=max_down(name),M=None,V=None,T=None,detail=note))
     # expose merged names, once per physical union, without assigning same reaction twice
-    for name in sorted({p.name for c in els for p in c.pads}-set(members)):
+    for name in sorted(({p.name for c in accepted for p in c.pads}|{u['name'] for u in r.union_audit})-set(members)):
         ps=[p for c in els for p in c.pads if p.name==name]
         pressure=[v for c in els for n,v in c.horizontal_audit.get('els_pressure',{}).items() if n==name]
         state='NÃO OK' if any(v['status']=='NÃO OK' for v in pressure+local_checks(name)) else ('VERIFICAR' if accepted else 'BLOQUEADO')
-        out.append(dict(name=name,type='União física',state=state,q=max(p.q_max_kPa for p in ps),w=max_down(name),M=None,V=None,T=None,detail=f'ELS {len(els)}/{n_els}; resposta conjunta, não repartida pelos membros.'))
+        out.append(dict(name=name,type='União física',state=state,q=max((p.q_max_kPa for p in ps),default=None),w=max_down(name),M=None,V=None,T=None,detail=f'ELS {len(els)}/{n_els}; resposta conjunta, não repartida pelos membros.'))
     from .beam_span_actions import beam_action_points
     for b in e.get('network',{}).get('beams',[]):
         values=[a for c in elu for x in c.beam_actions if x['name']==b['name'] for a,_ in beam_action_points(x)]
-        out.append(dict(name=b['name'],type='Viga',state='VERIFICAR' if values else 'BLOQUEADO',q=None,w=None,M=max((abs(x[4]) for x in values),default=None),V=max((abs(x[2]) for x in values),default=None),T=max((abs(x[3]) for x in values),default=None),detail=f'ELU {len(elu)}/{n_elu}; máximos não concomitantes, EC2 por verificar.'))
+        out.append(dict(name=b['name'],type='Viga',state='VERIFICAR' if values else 'BLOQUEADO',q=None,w=None,M=max((abs(x[4]) for x in values),default=None),V=max((abs(x[2]) for x in values),default=None),T=max((abs(x[3]) for x in values),default=None),detail=f'ELU {len(elu)}/{n_elu}; máximos não concomitantes, EC2 por verificar.'+(f' {candidate_bad[b["name"]]} comparações desfavoráveis para candidatos.' if candidate_bad.get(b['name']) else '')))
     return out

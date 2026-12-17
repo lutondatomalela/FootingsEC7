@@ -34,21 +34,27 @@ def maximum_downward_by_pad(case):
 
 
 def case_summary_rows(result):
+    from .variant_coverage import result_inventory
+    invalid=result_inventory(result)["invalid"]
     for case in result.cases:
-        pads=case.pads or []
+        usable=not invalid and case.status=='VERIFICAR' and bool(case.pads)
+        pads=case.pads if usable else []
         horizontal=case.horizontal_audit or {}
         downward=maximum_downward_by_pad(case)
-        ratio=horizontal.get('peak_friction_ratio')
+        ratio=horizontal.get('peak_friction_ratio') if usable else None
         geo_bad=any(v.get('status')=='NÃO OK' for v in horizontal.get('geo_checks',[])) or any(v.get('status')=='NÃO OK' for v in horizontal.get('els_pressure',{}).values()) or horizontal.get('ec7_sliding_screen',{}).get('status')=='LIMITE NECESSÁRIO EXCEDIDO'
         str_bad=any(v.get('status')=='CANDIDATO DESFAVORÁVEL' for v in horizontal.get('ec2_candidate_checks',[]))
-        qualification=('COMPARAÇÃO GEO DESFAVORÁVEL' if geo_bad else 'CANDIDATO EC2 DESFAVORÁVEL' if str_bad else 'NÃO VERIFICADO')
+        qualification=('COBERTURA INVÁLIDA — NÃO UTILIZAR' if invalid else
+                       'SEM RESPOSTA CONVENCIONAL ACEITE' if not usable else
+                       'COMPARAÇÕES GEO E EC2 DESFAVORÁVEIS' if geo_bad and str_bad else
+                       'COMPARAÇÃO GEO DESFAVORÁVEL' if geo_bad else 'CANDIDATO EC2 DESFAVORÁVEL' if str_bad else 'NÃO VERIFICADO')
         yield dict(rede=result.name,caso=case.case,tipo=case.kind,
             estado=case.status,motivo=case.reason,
             n_sapatas_com_resposta=len(pads),
             Rsolo_total_kN=(sum(p.R_soil_kN for p in pads) if pads else None),
             qmax_calculado_kPa=(max(p.q_max_kPa for p in pads) if pads else None),
             assentamento_abs_max_mm=(max(abs(p.settlement_mm) for p in pads) if pads else None),
-            deslocamento_descendente_max_mm=(max(downward.values()) if pads and all(p.name in downward for p in pads) else None),
+            deslocamento_descendente_max_mm=(max(downward[p.name] for p in pads) if pads and all(p.name in downward for p in pads) else None),
             residuo_N_kN=case.residual_N_kN,
             residuo_Mx_kNm=case.residual_Mx_kNm,
             residuo_My_kNm=case.residual_My_kNm,

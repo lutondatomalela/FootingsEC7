@@ -41,7 +41,9 @@ def audit_project_inputs(project:Mapping)->ProjectInputAudit:
                 (notes if sls else blocks).append('EC7: falta fonte geotécnica documentada de '+('σadm; comparação numérica mantém-se válida para o limite introduzido.' if sls else 'qRd.'))
             if not sls and soil.get('q_rd_scope') not in ('C1','C2','both'):
                 blocks.append('EC7: qRd não tem âmbito DA1-C1/C2 definido.')
-            notes.append('EC7: tensão limite verifica apenas o estado limite escolhido, não a segurança integral.')
+            if sls and soil.get('estimated_elu_enabled') is True:
+                blocks.append('EC7: qRd estimado por hipótese expressa do projetista, sem validação geotécnica independente.')
+            notes.append('EC7: tensão limite não demonstra a segurança integral.')
         elif mode!='parameters':
             blocks.append('EC7: método de cálculo geotécnico desconhecido.')
         else:

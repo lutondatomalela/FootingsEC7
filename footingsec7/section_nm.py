@@ -67,28 +67,49 @@ def nm_capacity(*,b_mm,h_mm,As_top_mm2,As_bottom_mm2,a_top_mm,a_bottom_mm,materi
 
 
 def attach_nm(result,config,materials):
-    """Use existing, symmetric candidate reinforcement only; no invented steel.
+    """Use actual candidate reinforcement, including distinct face areas; no invented steel.
     Width must be complete and contiguous, normal aligned with member bars.
     Mz, Ft, Mn and shear remain separate, not ignored in final qualification.
     """
     from .section_trace import OK
     pads={p['name']:p for p in config.get('members',[])}
-    candidates={(v['element'],v['section'][0]):v for v in result.design_screen if v.get('section','').startswith(('x —','y —')) and v.get('As_provided') and v.get('d_mm')}
+    from collections import defaultdict
+    candidates=defaultdict(list)
+    for v in result.design_screen:
+        if v.get('section','').startswith(('x —','y —')):
+            candidates[v['element'],v['section'][0]].append(v)
+    individual=getattr(result,'mesh_audit',{}).get('individual_design')
+    if individual:
+        from .network_individual_design import plate_candidates
+        faces=plate_candidates(result)
     for case in result.cases:
         if case.kind!='ELU' or case.status!='VERIFICAR':continue
         for row in case.horizontal_audit.get('complementary_partitions',[]):
-            v=row.get('local_trace',{});out=dict(status='POR VERIFICAR',scope=SCOPE)
+            v=row.get('local_trace',{});out=dict(status='POR VERIFICAR',scope=SCOPE,candidate_complete=False,comparison_performed=False,blocker='TRACE')
             row['local_nm']=out
             try:
                 if v.get('status')!=OK or not v.get('width_complete') or v.get('N_tension_kN') is None:raise ValueError('Traço local incompleto ou componentes horizontais indisponíveis.')
+                out['blocker']='GEOMETRY'
                 if row['physical_element']!=row['member']:raise ValueError('Placa unida: distribuição e continuidade reais de armaduras por faixa não demonstradas.')
                 p=pads[row['member']];n=np.asarray(row['normal_global'],float);a=radians(p.get('angle_deg',0.));x=np.array([cos(a),sin(a)]);y=np.array([-sin(a),cos(a)])
-                n/=np.linalg.norm(n);dx,dy=abs(n@x),abs(n@y)
+                norm=float(np.linalg.norm(n))
+                if n.shape!=(2,) or not np.isfinite(n).all() or norm<=1e-9 or not isfinite(a):raise ValueError('Normal ou orientação inválida.')
+                n/=norm;dx,dy=abs(n@x),abs(n@y)
                 if max(dx,dy)<1.-1e-8:raise ValueError('Corte não alinhado com uma direção de armadura.')
-                direction='x' if dx>=dy else 'y';c=candidates.get((row['member'],direction))
-                if c is None:raise ValueError('Armadura candidata indisponível.')
-                width=v['width_intersected_m'];h=float(p['h'])*1000.;A=c['As_provided']*width;cover=h-c['d_mm']
-                out.update(nm_capacity(b_mm=width*1000,h_mm=h,As_top_mm2=A,As_bottom_mm2=A,a_top_mm=cover,a_bottom_mm=cover,materials=materials,N_tension_kN=v['N_tension_kN'],M_bottom_kNm=v['M_bottom_kNm'],apply_min_eccentricity=True),direction=direction,As_top_mm2=A,As_bottom_mm2=A,bar_diameter_mm=c.get('bar_diameter_mm'),bar_spacing_mm=c.get('bar_spacing_mm'),candidate_complete=bool(c.get('complete')),other_actions_6d=v['local_6d'],limitation='Armadura contínua por metro, não contagem real de varões; convergência, interação 3D, ancoragem e regiões D pendentes.')
+                direction='x' if dx>=dy else 'y';out.update(direction=direction,blocker='REINFORCEMENT')
+                if individual:
+                    low=faces.get((row['member'],direction+'_inf'));high=faces.get((row['member'],direction+'_sup'))
+                    if low is None or high is None:raise ValueError('Candidatos físicos das duas faces indisponíveis.')
+                    rows=[low]
+                else:rows=candidates.get((row['member'],direction),[])
+                if len(rows)>1:raise ValueError('Armaduras candidatas duplicadas; não selecionar implicitamente.')
+                if not rows:raise ValueError('Armadura candidata indisponível: sem registo para esta direção.')
+                c=rows[0];out['candidate_source_reason']=c.get('reason','')
+                if not all(isinstance(c.get(k),(float,int)) and not isinstance(c[k],bool) and isfinite(c[k]) and c[k]>0 for k in ('As_provided','d_mm')):
+                    raise ValueError('Armadura candidata indisponível: sem área ou altura útil válida.')
+                out['blocker']='SECTION'
+                width=v['width_intersected_m'];h=float(p['h'])*1000.;A=c['As_provided']*width;cover=h-c['d_mm'];At=high['As_provided']*width if individual else A;ct=h-high['d_mm'] if individual else cover
+                out.update(nm_capacity(b_mm=width*1000,h_mm=h,As_top_mm2=At,As_bottom_mm2=A,a_top_mm=ct,a_bottom_mm=cover,materials=materials,N_tension_kN=v['N_tension_kN'],M_bottom_kNm=v['M_bottom_kNm'],apply_min_eccentricity=True),direction=direction,As_top_mm2=At,As_bottom_mm2=A,bar_diameter_mm=c.get('bar_diameter_mm'),bar_spacing_mm=c.get('bar_spacing_mm'),candidate_complete=bool(c.get('complete')),comparison_performed=True,blocker=None if c.get('complete') else 'COVERAGE',other_actions_6d=v['local_6d'],limitation='Armadura contínua por metro, não contagem real de varões; convergência, interação 3D, ancoragem e regiões D pendentes.')
             except (ValueError,TypeError,KeyError,ArithmeticError) as exc:out['reason']=str(exc)
 
 

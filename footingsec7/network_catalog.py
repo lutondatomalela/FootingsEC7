@@ -7,6 +7,7 @@ from .extended import (ExtendedProject,_core_line_resultants,_strip_resultant,
                        _combined_resultant,_core_resultant,_reactions_by_case)
 from .inputs import reaction_to_action
 from .data import Geometry,ActionSet
+from .action_reference import base_moments, audit_reference_levels
 from .foundation import foundation_distributed_load
 from . import calc as engine
 
@@ -46,26 +47,40 @@ def proposed_pad_geometry(entry, coords, ks=15000.):
     return NetworkPad(entry['name'],center_x,center_y,B,L,float(ks),h)
 
 
-def _entry_reactions(entry, project):
+class _ReactionIndex:
+    """Immutable during a solve; preserve duplicate/active-row checks and order."""
+    def __init__(self,cfg):
+        self.by_node={};self.by_case={}
+        self.groups=[(kind,engine.parse_case_spec(getattr(cfg,key))) for kind,key in (
+            ('ELS_QP','sls_quasi_permanent_cases'),('ELS_F','sls_frequent_cases'),('ELS_C','sls_cases'))]
+        for row in cfg.rows:
+            if row.active:
+                self.by_node.setdefault(str(row.node),[]).append(row)
+                self.by_case.setdefault((str(row.node),row.case),[]).append(row)
+    def kind(self,case):return next((k for k,ids in self.groups if case in ids),'ELU')
+
+
+def _entry_reactions(entry, project, *, reaction_index=None):
     """Sem envelopes e sem combinatórias implícitas: ações concomitantes."""
     if entry['kind']=='isolated':
         g=Geometry(**entry['geometry']);node=entry['nodes'][0]
-        rows=[r for r in project.reaction_table.rows if str(r.node)==node and r.active]
+        idx=reaction_index if reaction_index is not None else _ReactionIndex(project.reaction_table)
+        rows=idx.by_node.get(str(node),[])
         if not rows:raise NetworkError(f"{entry['name']}: sem reações nodais activas.")
         cases=set()
         for r in rows:
             if r.case in cases:raise NetworkError(f'{entry["name"]}: caso nodal repetido {r.case}.')
             cases.add(r.case)
             a=reaction_to_action(r,project.reaction_table)
-            kind='ELS_QP' if r.case in engine.parse_case_spec(project.reaction_table.sls_quasi_permanent_cases) else (
-                'ELS_F' if r.case in engine.parse_case_spec(project.reaction_table.sls_frequent_cases) else (
-                'ELS_C' if r.case in engine.parse_case_spec(project.reaction_table.sls_cases) else 'ELU'))
+            kind=idx.kind(r.case)
+            mx,my=base_moments(a.Mx,a.My,a.Hx,a.Hy,g.h if getattr(project,'action_reference_policy','registered')=='footing_top' else g.action_height_above_base)
             yield NetworkLoad(entry['name'],r.case,kind,a.N,
-                              a.Mx-a.Hy*g.action_height_above_base+a.N*g.column_offset_y,
-                              a.My+a.Hx*g.action_height_above_base+a.N*g.column_offset_x,
+                              mx+a.N*g.column_offset_y,
+                              my+a.N*g.column_offset_x,
                               a.Hx,a.Hy,a.Mz+g.column_offset_x*a.Hy-g.column_offset_y*a.Hx)
     elif entry['kind'] in ('strip','core','combined'):
         ext=ExtendedProject.from_dict(entry['extended'])
+        if getattr(project,'action_reference_policy','registered')=='footing_top':ext.reference_height=ext.h
         if ext.core_line_cases:
             raw=_core_line_resultants(ext)
         elif ext.kind=='strip' and ext.line_cases:
@@ -104,7 +119,7 @@ def _check_rotated_member(entry,pad):
         raise NetworkError(f'{pad.name}: geometria rodada do conjunto difere do cadastro. Sincronize a implantação das ligações.')
 
 
-def _registered_spatial_sources(entry,project,pad,case,kind):
+def _registered_spatial_sources(entry,project,pad,case,kind,*,reaction_index=None):
     """Transform source positions to global XY; intrinsic imported actions stay global.
 
     Rotation is qualified here only for segmented wall loads with matching
@@ -122,16 +137,18 @@ def _registered_spatial_sources(entry,project,pad,case,kind):
                  x1=pad.x+ct*float(x1)-st*float(y1),y1=pad.y+st*float(x1)+ct*float(y1),
                  x2=pad.x+ct*float(x2)-st*float(y2),y2=pad.y+st*float(x2)+ct*float(y2)))
     cfg=project.reaction_table
+    idx=reaction_index if reaction_index is not None else _ReactionIndex(cfg)
     if entry['kind']=='isolated':
         geo=Geometry(**entry['geometry']);node=str(entry['nodes'][0])
-        rows=[r for r in cfg.rows if r.active and str(r.node)==node and r.case==case]
+        rows=idx.by_case.get((node,case),[])
         if len(rows)!=1:raise NetworkError(f'{pad.name}: reação do nó {node} não é única no caso {case}.')
         a=reaction_to_action(rows[0],cfg)
-        z=geo.action_height_above_base
-        push('point',f'REACAO_NODAL:{node}',a.N,a.Mx-a.Hy*z,a.My+a.Hx*z,
+        mx,my=base_moments(a.Mx,a.My,a.Hx,a.Hy,geo.h if getattr(project,'action_reference_policy','registered')=='footing_top' else geo.action_height_above_base)
+        push('point',f'REACAO_NODAL:{node}',a.N,mx,my,
              geo.column_offset_x,geo.column_offset_y,hx=a.Hx,hy=a.Hy,mz=a.Mz)
         return result
     ext=ExtendedProject.from_dict(entry['extended'])
+    if getattr(project,'action_reference_policy','registered')=='footing_top':ext.reference_height=ext.h
     if entry.get('wall_axis_eccentricity') and ext.walls:
         from .site_plan_geometry import physical_wall_eccentricity
         audit=physical_wall_eccentricity(entry,
@@ -157,9 +174,9 @@ def _registered_spatial_sources(entry,project,pad,case,kind):
             r=rows[0]
             seg_len=hypot(w.x2-w.x1,w.y2-w.y1)
             if seg_len<=1e-9:raise NetworkError(f'{pad.name}: troço {idx+1} sem comprimento.')
+            mx,my=base_moments(r.Mx_per_m,r.My_per_m,r.Hx_per_m,r.Hy_per_m,ext.reference_height)
             push('line',f'REACAO_LINEAR:{w.source_id}:SEG{idx+1}',
-                 r.N_per_m*seg_len,(r.Mx_per_m-r.Hy_per_m*ext.reference_height)*seg_len,
-                 (r.My_per_m+r.Hx_per_m*ext.reference_height)*seg_len,
+                 r.N_per_m*seg_len,mx*seg_len,my*seg_len,
                  w.x1,w.y1,w.x2,w.y2,
                  hx=r.Hx_per_m*seg_len,hy=r.Hy_per_m*seg_len,mz=r.Mz_per_m*seg_len)
         return result
@@ -167,20 +184,20 @@ def _registered_spatial_sources(entry,project,pad,case,kind):
         rows=[r for r in ext.line_cases if r.case==case]
         if len(rows)!=1:raise NetworkError(f'{pad.name}: caso linear uniforme {case} não único.')
         r=rows[0];length=ext.effective_wall_length
+        mx,my=base_moments(r.Mx_per_m,r.My_per_m,r.Hx_per_m,r.Hy_per_m,ext.reference_height)
         push('line',f'REACAO_LINEAR_UNIFORME:{ext.line_source_id or ext.name}',
-             r.N_per_m*length,(r.Mx_per_m-r.Hy_per_m*ext.reference_height)*length,
-             (r.My_per_m+r.Hx_per_m*ext.reference_height)*length,
+             r.N_per_m*length,mx*length,my*length,
              ext.wall_x,ext.wall_y-length/2,ext.wall_x,ext.wall_y+length/2,
              hx=r.Hx_per_m*length,hy=r.Hy_per_m*length,mz=r.Mz_per_m*length)
         return result
     if ext.supports:
         supported=[str(v.node) for v in ext.supports]
         for sp in ext.supports:
-            rows=[r for r in cfg.rows if r.active and str(r.node)==str(sp.node) and r.case==case]
+            rows=idx.by_case.get((str(sp.node),case),[])
             if len(rows)!=1:raise NetworkError(f'{pad.name}: nó {sp.node} sem caso único {case}.')
             a=reaction_to_action(rows[0],cfg)
-            push('point',f'REACAO_NODAL:{sp.node}',a.N,a.Mx-a.Hy*ext.reference_height,
-                 a.My+a.Hx*ext.reference_height,sp.x,sp.y,
+            mx,my=base_moments(a.Mx,a.My,a.Hx,a.Hy,ext.reference_height)
+            push('point',f'REACAO_NODAL:{sp.node}',a.N,mx,my,sp.x,sp.y,
                  hx=a.Hx,hy=a.Hy,mz=a.Mz)
         return result
     raise NetworkError(f'{pad.name}: sem distribuição de origem reconstruível. '
@@ -294,8 +311,9 @@ def _supplemental_points(config, entries, project, pads):
                 # braço de força vertical no referencial da base; momentos já
                 # transferidos verticalmente pela altura de referência.
                 dx,dy=x-pad_index[foundation].x,y-pad_index[foundation].y
-                mx=a.Mx-a.Hy*ext.reference_height+a.N*dy
-                my=a.My+a.Hx*ext.reference_height+a.N*dx
+                mx0,my0=base_moments(a.Mx,a.My,a.Hx,a.Hy,ext.h if getattr(project,'action_reference_policy','registered')=='footing_top' else ext.reference_height)
+                mx=mx0+a.N*dy
+                my=my0+a.N*dx
                 mz=a.Mz+dx*a.Hy-dy*a.Hx
                 key=(foundation,case,kind)
                 old=totals.get(key)
@@ -305,8 +323,7 @@ def _supplemental_points(config, entries, project, pads):
                     old.Hx_kN+a.Hx,old.Hy_kN+a.Hy,old.Mz_kNm+mz)
                 sources.setdefault(key,[]).append(dict(shape='point',
                     source=f'REACAO_NODAL_ADICIONAL:{node}:REF:{ref}',N_kN=a.N,
-                    Mx_kNm=a.Mx-a.Hy*ext.reference_height,
-                    My_kNm=a.My+a.Hx*ext.reference_height,
+                    Mx_kNm=mx0,My_kNm=my0,
                     Hx_kN=a.Hx,Hy_kN=a.Hy,Mz_kNm=a.Mz,
                     x1=x,y1=y,x2=x,y2=y))
     return totals,sources
@@ -494,11 +511,52 @@ def check_case_provenance_for_mixed_network(entries, project):
                            'É proibido reclassificá-los silenciosamente como ELU.')
 
 
-def solve_registered_network(config: dict, entries: list, project, *, audit_cases=None, response_checkpoint_dir=None):
+def solve_registered_network(config: dict, entries: list, project, *, audit_cases=None, response_checkpoint_dir=None, case_workers=1, native_archive_dir=None):
     """Config = {name, members:[{name,x,y,B,L,h,ks_kN_m3}], beams:[], self_weight_factor}."""
     from .calculation_progress import report
     report('Preparação do modelo',detail='Validação do cadastro, ações e ligações')
     if not isinstance(config,dict):raise NetworkError('Definição de rede inválida.')
+    if native_archive_dir is not None and (
+        not audit_cases or config.get('analysis_engine')!='opensees3d'
+        or config.get('spatial_load_mode')!='physical'
+        or config.get('experimental_union_weight') is not True
+        or config.get('experimental_continuous_shell_coplanar') is not True
+        or config.get('mesh_engine','legacy_reference')!='legacy_reference'
+        or type(case_workers) is not int or not 1<=case_workers<=4
+        or any(config.get(k) for k in ('embedded_beam_names',
+            'experimental_continuous_shell_step','recover_plate_sections','audit_joint_hook_layout',
+            'audit_cut_selection','continuity_pairs','conform_local_strips','full_partition_audit'))
+    ):
+        raise NetworkError('Campanha nativa exige auditoria física OpenSees explícita, topo comum e peso da união, sem opções legadas.')
+    mesh_engine=config.get("mesh_engine","legacy_reference")
+    if mesh_engine not in ("legacy_reference","native_block2d","native_mixed"):raise NetworkError("Gerador de malha desconhecido.")
+    if mesh_engine in ("native_block2d","native_mixed") and (not audit_cases or config.get("analysis_engine")!="opensees3d"):
+        raise NetworkError("Motor nativo em Gate 4A: apenas auditoria explícita de casos, sem dimensionamento.")
+    if config.get('experimental_continuous_joint_conforming_members') is not None and not config.get('experimental_continuous_joint_conforming'):raise NetworkError('Rede T3: seleção conforme exige auditoria explícita.')
+    if config.get('experimental_continuous_joint_conforming') and config.get('experimental_continuous_joint_extension_m') is None:raise NetworkError('Rede T3: secções conformes exigem auditoria de ligações.')
+    if config.get('experimental_continuous_joint_extension_m') is not None:
+        from .continuous_joint_evidence import validate_extension
+        validate_extension(config['experimental_continuous_joint_extension_m'])
+        if config.get('experimental_continuous_shell_step') is None or not audit_cases or config.get('analysis_engine')!='opensees3d':
+            raise NetworkError('Auditoria das ligações T3 exige modelo contínuo experimental e casos explícitos.')
+    if config.get('experimental_union_weight') and (not audit_cases or config.get('analysis_engine')!='opensees3d'):
+        raise NetworkError('Peso união experimental: apenas auditoria OpenSees com seleção explícita de casos.')
+    if config.get('audit_joint_hook_layout') is True and (not audit_cases or config.get('analysis_engine')!='opensees3d'):
+        raise NetworkError('Pesquisa de dobras: apenas auditoria OpenSees com seleção explícita de casos.')
+    from .network_polygon_mesh import validate_polygon_floor_divisions
+    polygon_floor_divisions=validate_polygon_floor_divisions(config.get('polygon_floor_divisions',32))
+    if polygon_floor_divisions!=32 and (not audit_cases or config.get('analysis_engine')!='opensees3d' or config.get('auto_mesh_recovery',True)):
+        raise NetworkError('Refinamento poligonal explícito: apenas auditoria OpenSees com seleção de casos e recuperação automática desativada.')
+    if config.get('audit_cut_selection') is not None and (not audit_cases or config.get('analysis_engine')!='opensees3d' or config.get('auto_mesh_recovery',True)):
+        raise NetworkError('Seleção de estações: apenas auditoria OpenSees com seleção de casos e recuperação automática desativada.')
+    # Nonzero local normal refinement is an explicitly scoped audit. Do not
+    # silently accept it in a production solve or silently ignore it without
+    # complementary partitions and a fixed contact policy.
+    try:depth_requested=float(config.get('trace_refinement_depth_m',0.))
+    except (TypeError,ValueError,OverflowError) as exc:raise NetworkError('Profundidade de refinamento inválida.') from exc
+    if not isfinite(depth_requested) or depth_requested<0:raise NetworkError('Profundidade de refinamento inválida.')
+    if depth_requested and (not audit_cases or not config.get('audit_cut_selection') or config.get('analysis_engine')!='opensees3d' or config.get('auto_mesh_recovery',True) or not config.get('full_partition_audit') or not config.get('conform_local_strips') or config.get('contact_policy','auto') not in ('ENT','ASDimplex','Contact3D')):
+        raise NetworkError('Refinamento normal explícito: apenas auditoria dirigida de estações e casos, partições complementares e contacto fixo, sem recuperação automática.')
     names=[r['name'] for r in config.get('members',[])]
     independent=config.get("analysis_engine")=="opensees3d" and config.get("independent_mef") is True and len(names)==1 and not config.get("beams")
     if len(set(names))!=len(names) or (len(names)<2 and not independent):raise NetworkError('Indique pelo menos duas sapatas distintas, ou uma fundação no modo MEF independente explícito.')
@@ -513,6 +571,7 @@ def solve_registered_network(config: dict, entries: list, project, *, audit_case
         raise NetworkError('Rede desconexa: não é permitido calcular fundações sem ligação de viga física.')
     check_case_provenance_for_mixed_network([byname[n] for n in names if n in byname],project)
     pads=[];loads=[];nodes=set()
+    reaction_index=_ReactionIndex(project.reaction_table)
     for raw in config['members']:
         n=raw['name']
         if n not in byname:raise NetworkError(f'Fundação {n} já não existe no cadastro.')
@@ -531,9 +590,10 @@ def solve_registered_network(config: dict, entries: list, project, *, audit_case
         _check_rotated_member(item,pads[-1])
         if abs(pads[-1].angle_deg)>1e-8 and (config.get('analysis_engine')!='opensees3d' or config.get('spatial_load_mode')!='physical'):
             raise NetworkError(f'{n}: base rodada exige OpenSeesPy 3D e aplicação física das ações.')
-        loads.extend(_entry_reactions(item,project))
+        loads.extend(_entry_reactions(item,project,reaction_index=reaction_index))
     from .point_supports import combined_config
     config=combined_config(config,entries,project)
+    action_reference=audit_reference_levels(entries,getattr(project,'node_coordinates',{}),names,config.get('supplemental_nodal_loads',[]),policy=getattr(project,'action_reference_policy','registered'))
     additional_totals, additional_sources=_supplemental_points(config,entries,project,pads)
     if additional_totals:
         supplemental_ids={str(r['node']) for r in config.get('supplemental_nodal_loads', [])}
@@ -569,6 +629,10 @@ def solve_registered_network(config: dict, entries: list, project, *, audit_case
     dead_scale=float(config.get('self_weight_factor',1.))
     if not 0<=dead_scale<=10:
         raise NetworkError('Multiplicador do peso próprio fora do intervalo [0,10].')
+    nested = config.get('native_nested_union',False)
+    if type(nested) is not bool or (nested and (native_archive_dir is None or not config.get('merged_plate_groups'))):
+        raise NetworkError('União de espessuras distintas exige auditoria nativa e grupos explícitos.')
+    area_data = {}
     base_by_name={p.name:p for p in pads}
     raw_by_id={}
     for a in loads:
@@ -641,8 +705,12 @@ def solve_registered_network(config: dict, entries: list, project, *, audit_case
                 from .network_footprint import footprint_area,footprint_centroid
                 A=footprint_area(p)
                 cx,cy=footprint_centroid(p)
+                if native_archive_dir is not None and geo.gamma_concrete!=p.gamma_kN_m3:
+                    raise NetworkError('Peso volúmico incompatível com a união nativa.')
                 _,_,qdead=foundation_distributed_load(geo)
                 upl=engine.water_pressure_at_base(geo,project.soil)*A
+                if nested:
+                    area_data[p.name]=(geo.D,geo.gamma_backfill,upl/A)
                 area_weight=qdead*A*dead_factor*dead_scale-upl
                 n_eff=a.N_kN + area_weight + beam_weight[p.name]
                 variant_name=f'{case} {label}'
@@ -652,7 +720,7 @@ def solve_registered_network(config: dict, entries: list, project, *, audit_case
                     a.Hx_kN,a.Hy_kN,a.Mz_kNm))
                 if mode=='physical':
                     entry=byname[p.name]
-                    sources=_registered_spatial_sources(entry,project,p,case,kind)
+                    sources=_registered_spatial_sources(entry,project,p,case,kind,reaction_index=reaction_index)
                     sources.extend(additional_sources.get((p.name,case,kind),[]))
                     # Gross concrete/backfill weight minus hydrostatic uplift:
                     # uniform across the full contact surface, not at its centre.
@@ -682,6 +750,15 @@ def solve_registered_network(config: dict, entries: list, project, *, audit_case
                 if local.reference.startswith(PREFIX):
                     try:check_estimated_reference(local.reference,local.mu,local.kt_kN_m3,pad.ks_kN_m3)
                     except ValueError as exc:raise NetworkError(f'{pad.name}: {exc}') from exc
+        if native_archive_dir is not None:
+            if nested:
+                for group in config['merged_plate_groups']:
+                    if any(n not in area_data for n in group) or len({area_data[n] for n in group}) != 1:
+                        raise NetworkError('Profundidade, aterro ou impulsão incompatível na união.')
+            from .native_registered import registered_campaign
+            return registered_campaign(config,pads,beams,variant_loads,spatial_sources,
+                beam_dead_factors,friction,action_reference,native_archive_dir,
+                case_workers=case_workers,resume_from=response_checkpoint_dir)
         discrete_strip_plans=[]
         if mode=='physical' and config.get('recover_plate_sections') and config.get('local_strip_audit'):
             from .physical_plate_cuts import plan_member
@@ -723,12 +800,15 @@ def solve_registered_network(config: dict, entries: list, project, *, audit_case
                    continuity_pairs=config.get('continuity_pairs',[]),
                    merged_plate_groups=config.get('merged_plate_groups',[]),
                    embedded_beam_names=config.get('embedded_beam_names',[]),
-                   auto_mesh_recovery=config.get('auto_mesh_recovery',True),allow_independent=independent,discrete_strip_plans=discrete_strip_plans,conform_local_strips=bool(config.get("conform_local_strips",False)),contact_policy=config.get("contact_policy","auto"),response_checkpoint_dir=response_checkpoint_dir,experimental_union_weight=bool(config.get("experimental_union_weight",False)),experimental_continuous_shell_step=config.get("experimental_continuous_shell_step"),experimental_continuous_shell_coplanar=config.get("experimental_continuous_shell_coplanar",False),experimental_continuous_workers=config.get("experimental_continuous_workers",1),asd_ground_dofs=config.get("asd_ground_dofs",3))
+                   auto_mesh_recovery=config.get('auto_mesh_recovery',True),allow_independent=independent,discrete_strip_plans=discrete_strip_plans,conform_local_strips=bool(config.get("conform_local_strips",False)),contact_policy=config.get("contact_policy","auto"),response_checkpoint_dir=response_checkpoint_dir,experimental_union_weight=bool(config.get("experimental_union_weight",False)),experimental_continuous_shell_step=config.get("experimental_continuous_shell_step"),experimental_continuous_shell_coplanar=config.get("experimental_continuous_shell_coplanar",False),experimental_continuous_workers=config.get("experimental_continuous_workers",1),asd_ground_dofs=config.get("asd_ground_dofs",3),case_workers=case_workers,polygon_floor_divisions=polygon_floor_divisions,experimental_continuous_joint_extension_m=config.get("experimental_continuous_joint_extension_m"),experimental_continuous_joint_conforming=config.get("experimental_continuous_joint_conforming",False),experimental_continuous_joint_conforming_members=config.get("experimental_continuous_joint_conforming_members"),mesh_engine=mesh_engine,native_max_nodes=config.get("native_max_nodes",15000),native_triangle_step_m=config.get("native_triangle_step_m",.4))
     elif engine_name=='reduced':
         result=solve_network(str(config.get('name','Conjunto')),pads,beams,variant_loads,
                              self_weight_factor=0.)
     else:
         raise NetworkError('Motor de cálculo desconhecido: '+engine_name)
+    if mesh_engine in ('native_block2d','native_mixed'):
+        result.status='BLOQUEADO'
+        return result  # no resistance/candidate credit until physical gate 4A
     if config.get('experimental_union_weight'):
         if engine_name!='opensees3d' or audit_cases is None:raise NetworkError('Peso união experimental: apenas auditoria de casos explícitos.')
         result.status='BLOQUEADO'
@@ -738,6 +818,14 @@ def solve_registered_network(config: dict, entries: list, project, *, audit_case
             expected_ids=[(f'{case} {label}',kind) for case,kind in sorted(full_cases) for label,_ in da1_variants(project.reaction_table,case,kind)]
             result.mesh_audit['qualification_gate']=experimental_gate(expected_ids,[(c.case,c.kind) for c in result.cases if c.status=='VERIFICAR'])
             result.mesh_audit['qualification_gate']['coverage_scope']='Cadastro integral de combinações físicas, não apenas a seleção de auditoria.'
+            if config.get('experimental_continuous_joint_conforming'):
+                from .continuous_biaxial_evidence import attach_terminal_trials
+                requested_ids=sorted({(a.case,a.kind) for a in variant_loads})
+                attach_terminal_trials(result,project.materials,project.geometry.c_nom,requested_ids,expected_ids)
+                from .continuous_interaction_evidence import attach_terminal_interaction
+                attach_terminal_interaction(result,project.materials,project.geometry.c_nom)
+                from .continuous_bond_evidence import attach_terminal_bond
+                attach_terminal_bond(result,project.materials,project.geometry.c_nom)
         return result
     if engine_name=='opensees3d':
         from .network_contact_audit import sliding_design_screen
@@ -845,10 +933,9 @@ def solve_registered_network(config: dict, entries: list, project, *, audit_case
         ('MEF 3D: peso das vigas exteriores distribuído no elemento; '         'nervuras internas e motor reduzido conservam aproximação concentrada.'),
     ])
     if engine_name=='opensees3d':
-        from .network_design_screen import design_screen
-        from .independent_sections import anchor_profile
-        profiles=anchor_profile(result,config,entries,pads,spatial_sources)
-        result.design_screen=design_screen(result,config,entries,project,anchor_profiles=profiles)
+        from .network_individual_design import design_screen_individual
+        expected_design=[(f'{case} {label}',kind) for case,kind in names_by_case for label,_ in da1_variants(project.reaction_table,case,kind)]
+        result.design_screen=design_screen_individual(result,config,entries,project,expected_design)
         from .common_envelope import apply_element_coverage
         coverage_rows,invalid_beams=apply_element_coverage(result,config)
         result.mesh_audit['element_candidate_coverage']=coverage_rows
@@ -856,14 +943,24 @@ def solve_registered_network(config: dict, entries: list, project, *, audit_case
         from .network_design_checks import candidate_checks
         candidate_checks(result,config,project)
         from .beam_longitudinal_reserve import attach_beam_interaction
-        attach_beam_interaction(result,config,project)
+        if not result.mesh_audit.get("individual_design",{}).get("beam_interaction_inline"):
+            attach_beam_interaction(result,config,project)
         from .independent_sections import attach_independent_sections
         attach_independent_sections(result,config,entries,project,pads,spatial_sources,expected_elu=expected_elu)
         if config.get("recover_plate_sections"):
             from .physical_plate_cuts import attach_physical_plate_cuts
             attach_physical_plate_cuts(result,config,entries,project,pads,spatial_sources)
+            from .individual_detailing import station_anchorage
+            da=result.mesh_audit.get('individual_design',{}).get('detailing')
+            if da is not None:
+                sample=next((c.horizontal_audit.get('physical_plate_cuts') for c in result.cases if c.horizontal_audit.get('physical_plate_cuts')),None)
+                if sample is not None:
+                    try:da['station_anchorage']=station_anchorage(da,sample,config)
+                    except (ValueError,TypeError,KeyError,ArithmeticError) as exc:da['station_anchorage_error']=str(exc)
         from .network_punching import punching_checks
         punching_checks(result,config,entries,project,pads,spatial_sources)
+        from .residual_shear import attach_residual_shear
+        attach_residual_shear(result,pads,project)
         # Preserve numeric case statuses and envelopes, but expose a documented
         # unfavorable design comparison in the overall project status.
         geo_bad=any(v.get('status')=='NÃO OK' for c in result.cases for v in c.horizontal_audit.get('geo_checks',[])) or bool(exceed)
@@ -893,6 +990,8 @@ def solve_registered_network(config: dict, entries: list, project, *, audit_case
         result.mesh_audit['audit_cut_selection']=config['audit_cut_selection']
         result.warnings.append('AMOSTRA EXPLÍCITA DE SECÇÕES: apenas os cortes selecionados foram auditados; não equivale a cobertura integral das secções.')
     result.mesh_audit['independent_mef']=independent
+    result.mesh_audit['action_reference']=action_reference
+    result.warnings.append('Alturas das ações: cotas de base e plano de redução por confirmar; ver auditoria de referências.')
     if names_by_case!=full_cases:
         result.warnings.append(f'AMOSTRA: {len(result.cases)}/{expected_variants} variantes; não adotar como envolvente integral.')
         for row in result.design_screen:
@@ -902,12 +1001,23 @@ def solve_registered_network(config: dict, entries: list, project, *, audit_case
     if names_by_case!=full_cases or not identity['variant_identity_ok'] or result.mesh_audit['coverage']['accepted_variants']!=expected_variants:
         for c in result.cases:
             for row in c.horizontal_audit.get('complementary_partitions',[]):
-                if 'candidate_complete' in row.get('local_nm',{}):row['local_nm']['candidate_complete']=False
+                if 'candidate_complete' in row.get('local_nm',{}):
+                    nm=row['local_nm'];nm['candidate_complete']=False
+                    if nm.get('comparison_performed'):nm['blocker']='COVERAGE'
     if engine_name=='opensees3d':
         from .mef_peak_audit import shell_peaks,beam_end_balance
         for c in result.cases:
             if c.status!='VERIFICAR':continue
             c.horizontal_audit['shell_peak_diagnostics']=shell_peaks(c.plate_elements)
             c.horizontal_audit['beam_end_balance']=beam_end_balance(c.beam_actions)
+        from .peak_mechanics import attach_peak_mechanics
+        attach_peak_mechanics(result,config,entries,pads)
+        from .peak_joint_evidence import attach_joint_evidence
+        attach_joint_evidence(result,config,entries,project.materials,project.geometry.c_nom,search_hooks=config.get('audit_joint_hook_layout') is True)
+        from .simple_joint_scope import attach_simple_joint_scope
+        attach_simple_joint_scope(result,config,entries,project.materials,project.geometry.c_nom)
+    if engine_name=='opensees3d':
+        from .review_overview import attach_review
+        attach_review(result,project.soil,project.reaction_table)
     report('Conclusão do modelo',1,1,'Resultados e verificações reunidos')
     return result

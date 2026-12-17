@@ -1,0 +1,156 @@
+"""Integrated FootingsEC7 v3.0.0 R03C study entry point. Never promotes design eligibility.
+Use explicit JSON settings for mesh levels, load patches, cages and limits.
+Outputs include a study memorandum, not an approved execution design.
+"""
+import argparse,json,html
+from datetime import datetime,timezone
+from .r03c_report_details import cage_rows,face_checks,shear_checks
+from pathlib import Path
+from dataclasses import asdict,is_dataclass
+import numpy as np
+import shapely as s
+from .r03c_quantities import measure_plan
+from .r03c_design_workflow import regions_from_pads,uniform_candidates,screen_design
+from .r03c_region_design import Layer,Cut
+from .r03c_section_resistance import Material
+from .r03c_output import summarize_analysis
+from .r03c_memo import prepare_visuals,write_memo
+from .r03c_local_workflow import screen_interfaces,screen_contours,Contour
+
+
+SCOPE='FootingsEC7 v3.0.0 — análise elástica e verificações simplificadas no âmbito R03C. Os resultados de triagem não constituem aprovação integral EC2/EC7 nem autorização de execução.'
+
+
+def run_study(project,settings,progress=None):
+    from .r03c_registry import read_registry
+    from .r03c_project import analyze_project,MeshOptions
+    props=settings.get('standalone_properties');plan=read_registry(project,standalone_properties=props);analyses={}
+    for name,rows in settings['mesh_sets'].items():
+        opts=[MeshOptions(tuple(x['names']),x['step'],tuple(x.get('grid_shift',(0,0))),x.get('refinement_wkt'),x.get('single_divisions',12),tuple(x.get('recovery_cases',[0]))) for x in rows]
+        analyses[name]=analyze_project(project,opts,elu_selection=settings['elu_selection'],fill_thickness_cap_m=settings['fill_thickness_cap_m'],standalone_properties=props,progress=progress)
+    if not analyses:raise ValueError('Explicit mesh sets required')
+    mat=Material(**settings['material']);fck=settings['fck'];fyk=settings['fyk'];limits=settings['limits']
+    regions=regions_from_pads(plan.pads,settings.get('partitions'),frames=settings.get('design_frames'));options={}
+    for name,o in settings.get('design',{}).items():
+        reg=regions[name];candidates={n:{k:tuple(Layer(**v) for v in layers) for k,layers in c.items()} for n,c in o.get('candidates',{}).items()}
+        if 'uniform_catalogue' in o:
+            u=o['uniform_catalogue'];generated=uniform_candidates(reg.h_m*1000,u['cover_mm'],u['diameters'],u['spacings'],max_candidates=u.get('max_candidates',500))
+            if set(generated)&set(candidates):raise ValueError('Duplicate candidate identifiers')
+            candidates.update(generated)
+        z=dict(candidates=candidates,asw_by_direction=o['asw_by_direction'])
+        if 'seed' in o:z.update(seed=[Cut(**v) for v in o['seed']],seed_frame=o['seed_frame'])
+        if 'seed_support_wkt' in o:z['seed_support_polygon']=s.from_wkt(o['seed_support_wkt'])
+        options[name]=z
+    patches={n:[s.from_wkt(w) for w in rows] for n,rows in settings.get('load_patches_wkt',{}).items()}
+    design=screen_design(analyses,regions,options,material=mat,fck=fck,fyk=fyk,limits=limits,load_patches=patches)
+    soil=project['independent_mef_settings'];g=project['geometry'];summary=summarize_analysis(plan,analyses,**settings['ground_limits'],soil_mu=soil['mu'],concrete_weight=g['gamma_concrete'])
+    quantities=measure_plan(plan,grade_above_top_m=settings['grade_above_top_m'],blinding_m=settings.get('blinding_m',.05))
+    local={};lc=settings.get('local',{});contours=lc.get('contours',[]);known_contours=set()
+    for label,a in analyses.items():
+        local[label]={'interfaces':{},'contours':{}}
+        for c in a['components']:
+            r=c['analysis'];names=tuple(c['names'])
+            if 'ctt_MPa' in lc:
+                z=screen_interfaces(r,fyd=mat.fyd,fcd=mat.fcd,ctt=lc['ctt_MPa'])
+                for (n,end),value in z['interfaces'].items():local[label]['interfaces'][n+'/'+end]={k:v for k,v in value.items() if k!='rows'}
+            selected=[]
+            for i,v in enumerate(contours):
+                if tuple(v['component'])!=names:continue
+                known_contours.add(i);selected.append(Contour(v['identifier'],s.from_wkt(v['region_wkt']),s.from_wkt(v['perimeter_wkt']),v['d_m'],v['h_m'],v['a_d'],v['resistance_MPa']))
+            if selected:
+                z=screen_contours(r,selected,fyd=mat.fyd)
+                for n,v in z['contours'].items():
+                    if n in local[label]['contours']:raise ValueError('Duplicate contour IDs across components')
+                    local[label]['contours'][n]=dict(geometry_integrated=v['geometry_integrated'],balanced_states=int(np.sum(v['balanced_screen'])),states=len(v['variant_indices']),max_utilization=float(np.max(v['util'])) if v['util'] is not None else None,max_force_error=float(np.max(v['force_error'])),max_moment_error=float(np.max(v['moment_error'])))
+    if len(known_contours)!=len(contours):raise ValueError('Unknown contour component')
+    region_summary={}
+    for n,z in design['regions'].items():
+        rr=regions[n];row=dict(status=z['status'],parent=rr.parent,h_m=rr.h_m,area_m2=rr.polygon.area)
+        if 'result' in z:
+            v=z['result'];row.update(selected=v['selected'],candidates={k:{x:y for x,y in a.items() if x!='meshes'} for k,a in v['candidates'].items()})
+            row['candidate_diagnostics']={key:{m:dict(status=g['status'],reason=g.get('reason'),rejected_cut_count=len(g.get('detail',{}).get('rejected_cuts',[])),rejected_cut_examples=g.get('detail',{}).get('rejected_cuts',[])[:10],two_sided_cut_count=len(g.get('detail',{}).get('two_sided_cuts',[]))) for m,g in a.get('meshes',{}).items()} for key,a in v['candidates'].items()}
+            if v['selected'] is not None:
+                k=v['selected'];row['cage']=options[n]['candidates'][k];row['governing_by_mesh']=v['candidates'][k]['meshes']
+        region_summary[n]=row
+    visuals=prepare_visuals(plan,analyses,regions,patches,mesh_label=settings.get('report_mesh_label'))
+    action_basis=next(iter(analyses.values()))
+    parameters={'Combinações ELU': 'C1/C2 importadas separadamente' if action_basis['policy']=='R03C_EXPLICIT_IMPORTED_C1_C2' else 'ELU genéricas reutilizadas em C1/C2','fck (MPa)':fck,'fyk (MPa)':fyk,'fcd (MPa)':mat.fcd,'fyd (MPa)':mat.fyd,'E concreto - secção (MPa)':mat.E,'Es (MPa)':mat.Es,'fct (MPa)':mat.fct,'Peso volúmico betão (kN/m3)':g['gamma_concrete'],'Peso volúmico aterro (kN/m3)':g['gamma_backfill'],'Atrito mu (hipótese)':soil['mu'],'kt (kN/m3)':soil['kt_kN_m3'],'Profundidade D (m)':g['D'],'Limite de espessura para aterro (m)':settings['fill_thickness_cap_m'],**limits}
+    return dict(program_version='3.0.0',action_basis=dict(policy=action_basis['policy'],declared_generation_reference=action_basis['action_generation_reference'],independent_da1_verified=False),generated_at=datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC'),visuals=visuals,parameters=parameters,variant_catalogue=design['variant_catalogue'],project_name=project.get('project_name',''),author=project.get('author',''),scope=SCOPE,design_eligible=False,da1_qualified=False,summary=summary,quantities=quantities,regions=region_summary,local=local,pending=['DA1 e resistência do terreno: dependem da proveniência das ações e parâmetros fornecidos','Punçoamento e regiões D: diagnóstico simplificado quando configurado','Excluídos: amarrações, sobreposições, arranques, compatibilidade executiva e resistência das vigas','Validação e aprovação do projeto: responsabilidade do projetista'])
+
+
+def _json_value(v):
+    if is_dataclass(v):return _json_value(asdict(v))
+    if isinstance(v,np.ndarray):return _json_value(v.tolist())
+    if isinstance(v,np.generic):return _json_value(v.item())
+    if isinstance(v,dict):return {str(k):_json_value(x) for k,x in v.items()}
+    if isinstance(v,(list,tuple)):return [_json_value(x) for x in v]
+    if isinstance(v,float) and not np.isfinite(v):return None
+    return v
+
+
+def tables(data):
+    r=data['summary'];p=[['Fundação','Pressão CAR (kPa)','Pressão ELU (kPa)','Assentamento QP (mm)']];b=[['Viga','Classe','Componente','Valor','Caso','Variante','Malha','x (m)']];d=[['Região','Fundação física','h (m)','Área (m²)','Estado de triagem','Armadura selecionada']];q=[['Categoria','Escavação (m³)','Regularização (m³)','Betão (m³)','Cofragem (m²)']];a=[['Malha','Interface','Estados','Sem solução CTT','Sem solução fcd']]
+    for n,v in r['pads'].items():p.append([n,*[v[k]['value'] for k in ('pressure_CAR_kPa','pressure_ELU_kPa','settlement_QP_mm')]])
+    for n,g in r['beams'].items():
+        for cl,rows in g.items():
+            for k,v in rows.items():b.append([n,cl,k,v['value'],v['case'],v['variant'],v['mesh'],v['x_m']])
+    for n,v in data['regions'].items():d.append([n,v['parent'],v['h_m'],v['area_m2'],v['status'],v.get('selected')])
+    for k in ('pad','beam','total'):
+        v=data['quantities'][k];q.append([k,*[v[x] for x in ('excavation_m3','blinding_m3','concrete_m3','formwork_m2')]])
+    for name,v in data['local'].items():
+        for n,x in v['interfaces'].items():a.append([name,n,x['states'],x['CTT_infeasible'],x['Fcd_infeasible']])
+    layers=[['Região','Face','Camada','Diâmetro (mm)','Espaçamento (mm)','z (mm)','As (mm²/m)']]
+    checks=[['Região','Face','Verificação','Unidade','Valor','Limite','Utilização','Caso','Classe','Variante','Malha','Secção','Desvio de traço (m)','N (kN/m)','M (kNm/m)']]
+    for name,r in data['regions'].items():
+        layers.extend([[name,*row] for row in cage_rows(r)])
+        checks.extend([[name,*[v[k] for k in ('face','check','unit','value','limit','utilization','case','kind','tag','mesh','cut','trace_offset_m','N','M')]] for v in face_checks(data,name)])
+    shear=[['Região','Direção','Verificação','Unidade','Valor','Caso','Classe','Variante','Malha','Secção','Desvio de traço (m)']]
+    contours=[['Malha','Contorno','Geometria integrada','Estados','Estados equilibrados (diagnóstico)','Util. máxima (diagnóstico)','Erro força','Erro momento']]
+    for name in data['regions']:
+        shear.extend([[name,*[v[k] for k in ('direction','check','unit','value','case','kind','tag','mesh','cut','trace_offset_m')]] for v in shear_checks(data,name)])
+    for name,local in data['local'].items():
+        contours.extend([[name,n,v['geometry_integrated'],v['states'],v['balanced_states'],v['max_utilization'],v['max_force_error'],v['max_moment_error']] for n,v in local.get('contours',{}).items()])
+    out={'Fundações':p,'Vigas':b,'Armaduras':d,'Camadas':layers,'Verificações':checks,'Quantidades':q}
+    for key,rows in [('Corte B',shear),('Interfaces',a),('Punçoamento',contours)]:
+        if len(rows)>1:out[key]=rows
+    out.update({'Âmbito':[['Nota'],[data['scope']],*[[x] for x in data['pending']]]});return out
+
+
+def write_outputs(data,destination):
+    """New directory only: JSON, HTML, XLSX and PDF study memorandum."""
+    from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
+    from openpyxl.styles import Font,PatternFill
+    dest=Path(destination);dest.mkdir(parents=True,exist_ok=False)
+    (dest/'R03C_resultados.json').write_text(json.dumps(_json_value(data),ensure_ascii=False,allow_nan=False,indent=2),encoding='utf-8')
+    ts=tables(data);esc=lambda x:html.escape('' if x is None else f'{x:.3f}' if isinstance(x,float) else str(x));doc=['<!doctype html><html lang="pt"><meta charset="utf-8"><style>body{font:14px/1.5 "Courier New",monospace;color:#222;margin:28px}h1{font-size:23px}h2{font-size:16px;margin-top:30px}table{border-collapse:collapse;font-size:12px;width:100%}td,th{padding:7px;border:1px solid #ccc;text-align:left}th{background:#e8e8e8}footer{margin-top:30px}a{color:inherit;text-decoration:none}</style><title>FootingsEC7 — Síntese R03C</title>','<h1>Síntese de resultados — R03C</h1><p>'+esc(data['project_name'])+' | '+esc(data['author'])+'</p><p>'+esc(data['scope'])+'</p>']
+    wb=Workbook(write_only=True)
+    for title,rows in ts.items():
+        doc.append('<h2>'+esc(title)+'</h2><table>');ws=wb.create_sheet(title);ws.freeze_panes='A2'
+        for i,row in enumerate(rows):
+            tag='th' if i==0 else 'td';doc.append('<tr>'+''.join('<'+tag+'>'+esc(x)+'</'+tag+'>' for x in row)+'</tr>');cells=[]
+            for x in row:
+                c=WriteOnlyCell(ws,value=x)
+                if isinstance(x,str):c.data_type='s'
+                c.font=Font(name='Courier New',size=10,bold=i==0)
+                if i==0:c.fill=PatternFill('solid',fgColor='E8E8E8')
+                if isinstance(x,float):c.number_format='0.000'
+                cells.append(c)
+            ws.append(cells)
+        doc.append('</table>')
+    doc.append('<footer><a href="https://github.com/lutondatomalela/FootingsEC7">FootingsEC7</a></footer></html>');(dest/'R03C_sintese.html').write_text(''.join(doc),encoding='utf-8');wb.save(dest/'R03C_resultados.xlsx')
+    if 'visuals' in data:write_memo(data,dest/'R03C_memoria_estudo.pdf')
+
+
+def main(argv=None):
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('project',type=Path);p.add_argument('settings',type=Path);p.add_argument('output',type=Path);p.add_argument('--progress',action='store_true');a=p.parse_args(argv)
+    if a.output.exists():p.error('Choose a new output directory')
+    def notify(names,i,n):print(f"Componente {', '.join(names)} | variante {i}/{n}",flush=True)
+    data=run_study(json.loads(a.project.read_text(encoding='utf-8-sig')),json.loads(a.settings.read_text(encoding='utf-8-sig')),progress=notify if a.progress else None)
+    if a.progress:print('A exportar a memória e os resultados...',flush=True)
+    write_outputs(data,a.output)
+    if a.progress:print('Exportação concluída.',flush=True)
+    return 0
+
+
+if __name__=='__main__':raise SystemExit(main())

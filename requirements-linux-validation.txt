@@ -1,0 +1,12 @@
+# Referência do ambiente Linux/Python 3.13.5 usado na dev.26.
+# Motor instalado separadamente pelas wheels oficiais fornecidas (3.8.0.0).
+# Não é lock com hashes; validar dependências transitivas e Tk/Xvfb.
+numpy==2.3.5
+scipy==1.17.0
+shapely==2.1.2
+openpyxl==3.1.5
+pillow==12.3.0
+reportlab==4.4.9
+pytest==9.0.2
+charset-normalizer==3.4.7
+et-xmlfile==2.0.0

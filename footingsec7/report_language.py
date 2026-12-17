@@ -29,7 +29,7 @@ LABELS={
  'clearance_lower_mm':'Folga mínima estimada (mm)','clearance_upper_mm':'Folga máxima estimada (mm)','required_clear_mm':'Folga necessária (mm)',
  'bars':'Varões','bent_ends':'Extremidades dobradas','clashes':'Interferências','uncertain':'Interferências por esclarecer',
  'requested':'Malha solicitada','used':'Malha utilizada','recovered':'Recuperação automática','attempts':'Tentativas',
- 'total':'Total','accepted':'Aceites numericamente','blocked':'Bloqueadas','rejected':'Rejeitadas','without':'Sem resposta',
+ 'raw_solved':'Variantes T3 resolvidas em bruto (sem dimensionamento)','total':'Total','accepted':'Aceites numericamente','blocked':'Bloqueadas','rejected':'Rejeitadas','without':'Sem resposta',
  'variant_identity_ok':'Identidade das variantes confirmada','expected':'Variantes previstas','evaluated':'Variantes avaliadas',
  'missing':'Em falta','duplicates':'Duplicadas','unexpected':'Inesperadas','complete':'Cobertura completa',
  'fck':'Resistência característica do betão à compressão, fck (MPa)','fyk':'Tensão de cedência característica do aço, fyk (MPa)',

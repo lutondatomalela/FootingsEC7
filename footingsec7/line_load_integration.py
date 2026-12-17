@@ -9,6 +9,16 @@ from .network_adaptive_mesh import quad_weights
 from .foundation_network import NetworkError
 
 
+def triangle_weights(corners,point):
+    xy=np.asarray(corners,float);a,b,c=xy
+    try:uv=np.linalg.solve(np.column_stack([b-a,c-a]),np.asarray(point,float)-a)
+    except np.linalg.LinAlgError:return None
+    weights=np.r_[1-uv.sum(),uv]
+    if not np.isfinite(weights).all() or min(weights)<-1e-8:return None
+    weights=np.maximum(weights,0.)
+    return weights/weights.sum()
+
+
 def line_mesh(p0, p1, corners, tree=None):
     p0=np.asarray(p0,float);p1=np.asarray(p1,float);v=p1-p0;L=float(np.linalg.norm(v))
     if not np.isfinite(np.r_[p0,p1]).all() or L<1e-8:
@@ -34,8 +44,8 @@ def line_mesh(p0, p1, corners, tree=None):
         if not candidates:raise NetworkError('Integração linear: troço não coberto pela malha física.')
         i=min(candidates)
         for g,w in zip(gauss,weights):
-            t=mid+float(g)*(b-a)/2;point=p0+t*v;shape=quad_weights(corners[i],point)
-            if shape is None:raise NetworkError('Integração linear: função de forma Q4 não recuperada.')
+            t=mid+float(g)*(b-a)/2;point=p0+t*v;shape=(triangle_weights(corners[i],point) if len(corners[i])==3 else quad_weights(corners[i],point))
+            if shape is None:raise NetworkError('Integração linear: função de forma não recuperada.')
             out.append((i,shape,float(w)*(b-a)/2))
     if abs(sum(x[2] for x in out)-1.)>1e-9:raise NetworkError('Integração linear: comprimento não conservado.')
     return out

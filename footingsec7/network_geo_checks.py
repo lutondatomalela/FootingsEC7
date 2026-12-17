@@ -4,7 +4,7 @@ retangular efectiva não é extrapolada a contornos unidos. EC7 6.5.2, 6.6.1/2, 
 """
 from math import hypot, isfinite, radians, cos, sin
 from itertools import combinations
-from .soil_limit import is_uls_limit, is_analytical, qrd_comparison, validate_limit
+from .soil_limit import is_uls_limit, is_analytical, qrd_comparison, validate_limit, is_estimated_elu, estimated_elu_comparison
 from .geo_capacity_screen import inclined_bearing_screen
 
 
@@ -132,7 +132,13 @@ def bearing_checks(case, pads, depths, soil, *, explicit_da1=False):
             Hx=sum(v[3] for v in vals);Hy=sum(v[4] for v in vals)
             hb,hl=c*Hx+s*Hy,-s*Hx+c*Hy
             note=('Ações DA1 identificadas; conferir fatores de origem. ' if explicit_da1 else 'ELU genéricas; C1/C2 são cenários, não DA1 demonstrada. ')+ 'Reacções redistribuídas do modelo; verificar interação geotécnica e validade da resistência.'
-            if is_uls_limit(soil):
+            if is_estimated_elu(soil):
+                q=estimated_elu_comparison(soil,N,geo.B,geo.L,ex,ey,depths.get(name))
+                row=_comparison(name,"Capacidade ao carregamento — qRd estimado",q["q_ed_kpa"],q["q_rd_kpa"],"kPa","Hipótese do projetista; EC7 §6.5.2 como enquadramento",note+" "+q["note"])
+                row["resistance_basis"]="estimated"
+                row["area_effective_m2"]=q["area_effective_m2"]
+                out.append(row)
+            elif is_uls_limit(soil):
                 validate_limit(soil)
                 q=qrd_comparison(soil,combo,N,geo.B,geo.L,ex,ey)
                 if not q['applicable'] or not q['documented']:raise ValueError('qRd sem fonte ou âmbito para esta combinação.')

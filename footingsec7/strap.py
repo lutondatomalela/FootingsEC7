@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from types import SimpleNamespace
 import numpy as np
-from .soil_limit import is_limit, is_sls_limit, is_uls_limit
+from .soil_limit import is_limit, is_sls_limit, is_uls_limit, is_estimated_elu, estimated_elu_limit, estimated_elu_note
 from .data import tk, ttk, filedialog, messagebox, simpledialog
 
 from . import calc as engine
@@ -581,7 +581,12 @@ def calculate_strap(model:StrapModel,base:ProjectData, *,
             else:
                 if is_limit(base.soil):
                     checks.append(ExtendedCheck('EC7 GEO','Resistência sem parâmetros geotécnicos',label,max(q1,q2),None,None,'VERIFICAR','kPa','NP EN 1997-1 §6.5'))
-                    if is_uls_limit(base.soil):
+                    if is_estimated_elu(base.soil):
+                        checks.append(ExtendedCheck("EC7 GEO — qRd estimado",
+                            "Estimativa exige resultante e área efetiva XY",label,None,estimated_elu_limit(base.soil),
+                            None,"VERIFICAR","kPa","Hipótese do projetista; EC7 6.5.2",
+                            estimated_elu_note(base.soil)+" Modelo longitudinal não determina a área efetiva XY."))
+                    elif is_uls_limit(base.soil):
                         checks.append(ExtendedCheck('EC7 GEO — qRd fornecido',
                             'Resistência qRd requer área efetiva de cada sapata',label,None,base.soil.q_rd_kpa,
                             None,'VERIFICAR','kPa','EC7 6.5.2',

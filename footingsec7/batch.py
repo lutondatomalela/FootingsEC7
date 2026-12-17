@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from types import SimpleNamespace
 import numpy as np
-from .soil_limit import is_limit, is_sls_limit, is_uls_limit, limit_description
+from .soil_limit import is_limit, is_sls_limit, is_uls_limit, limit_description, is_estimated_elu, estimated_elu_note
 from .data import tk, ttk, filedialog, messagebox, simpledialog
 
 from .data import APP_NAME, CalculationError, CalculationResult, Geometry, ProjectData, ReactionRow, VERSION
@@ -265,6 +265,7 @@ def export_batch_xlsx(batch: BatchCalculationResult, path: str) -> None:
     sheets["Dados"].append(["Versão",VERSION]);sheets["Dados"].append(["Método geotécnico",limit_description(batch.project.soil)])
     if is_sls_limit(batch.project.soil):
         sheets["Dados"].append(["σadm geral (kPa)",batch.project.soil.sigma_adm_kpa]);sheets["Dados"].append(["Fonte de σadm",batch.project.soil.sigma_adm_source])
+        if is_estimated_elu(batch.project.soil):sheets["Dados"].append(["Resistência ELU estimada — hipótese",estimated_elu_note(batch.project.soil)])
     if is_uls_limit(batch.project.soil):
         sheets["Dados"].append(["qRd geral (kPa)",batch.project.soil.q_rd_kpa]);sheets["Dados"].append(["Âmbito qRd",batch.project.soil.q_rd_scope]);sheets["Dados"].append(["Fonte de qRd",batch.project.soil.q_rd_source])
     for _node in batch.nodes:
@@ -628,7 +629,7 @@ def auto_size_project(
         plan_util=[]; thickness_util=[]
         for c in failed+blocking_review:
             name=c.name.lower(); group=c.group
-            if group.startswith("EC7") or group in ("Importação/Equilíbrio","Geotecnia por σadm","GEO — qRd fornecido") :
+            if group.startswith("EC7") or group in ("Importação/Equilíbrio","Geotecnia por σadm","GEO — qRd fornecido","GEO — qRd estimado") :
                 plan_x=plan_y=True
                 if math.isfinite(c.utilization):plan_util.append(c.utilization)
             elif "amarração específica x" in name:

@@ -81,6 +81,7 @@ def foundation_input_fingerprint(project: ProjectData, entry: Dict[str, Any],
     nodes = {str(n) for n in entry['nodes']}
     referenced_members = []
     if kind == 'network':
+        nodes.update(str(r['node']) for r in entry.get('network', {}).get('supplemental_nodal_loads', []) if r.get('node'))
         for beam in entry.get('network', {}).get('beams', []):
             for field_name in ('start_node', 'end_node'):
                 value = beam.get(field_name)
@@ -110,6 +111,7 @@ def foundation_input_fingerprint(project: ProjectData, entry: Dict[str, Any],
                      for row in ctx.reactions.get(node, ())]
     table.pop('selected_node', None)
     payload = {
+        'calculation_model_revision': VERSION,
         'kind': kind, 'nodes': list(entry['nodes']),
         'confirmed_point_supports':entry.get('confirmed_point_supports',[]),
         'geometry': entry.get('geometry') if kind == 'isolated' else None,
@@ -145,6 +147,10 @@ def foundation_input_fingerprint(project: ProjectData, entry: Dict[str, Any],
                         if n in (catalog.get('skipped') or {})},
             'rows': [row for n in sorted(nodes) for row in ctx.linear.get(n, ())],
         }
+    if getattr(project,'action_reference_policy','registered')!='registered':payload['action_reference_policy']=project.action_reference_policy
+    if kind=='network' or (kind in ('isolated','combined','strip','core') and project.independent_mef_settings.get('enabled') is True):
+        if project.network_punching_beta_mode!='general':payload['network_punching_beta_mode']=project.network_punching_beta_mode
+        if project.network_geometry_lock:payload['network_geometry_lock']=project.network_geometry_lock
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False,
                          separators=(',', ':'), allow_nan=False).encode('utf-8')
     return hashlib.sha256(encoded).hexdigest()
@@ -362,6 +368,7 @@ def export_calculated_project_zip(
         include_pdf: bool=True, include_html: bool=True, include_xlsx: bool=True,
         cached_results: Optional[dict]=None,
         session_only: bool=False,
+        include_elements: bool=True,
         ) -> List[Dict[str, Any]]:
     """Exporta só fundações anteriormente assinaladas como calculadas.
 
@@ -483,6 +490,25 @@ def export_calculated_project_zip(
                             exporters[fmt](out)
                             archive.write(out,label+'/Memoria.'+fmt,compress_type=zipfile.ZIP_STORED)
                             out.unlink()
+                        element_paths={};element_errors=[]
+                        if include_elements and entry['kind']=='network':
+                            from .element_report import element_names,export_element
+                            try: local_names=element_names(result,report_cfg)
+                            except ValueError as exc:
+                                local_names=[];element_errors.append(f"Identificação dos elementos: {exc}")
+                            for number,element in enumerate(local_names,1):
+                                prefix=f'{label}/Elementos/{number:03d}_{_safe_name(element)}'
+                                for fmt,enabled in [('pdf',include_pdf),('xlsx',include_xlsx),('html',include_html)]:
+                                    if not enabled:continue
+                                    if cancel_event is not None and cancel_event.is_set():raise CalculationError('Exportação cancelada.')
+                                    out=Path(tmp)/('element.'+fmt)
+                                    try:
+                                        export_element(result,out,report_cfg,element,fmt)
+                                        archive.write(out,prefix+'/Memoria.'+fmt,compress_type=zipfile.ZIP_DEFLATED if fmt=='html' else zipfile.ZIP_STORED)
+                                        element_paths[element]=prefix
+                                    except Exception as exc:
+                                        element_errors.append(f'{element} / {fmt}: {type(exc).__name__}: {exc}')
+                                    finally:out.unlink(missing_ok=True)
                         raw=Path(tmp)/'dados.json.gz'
                         with gzip.open(raw,'wt',encoding='utf-8',compresslevel=3) as stream:
                             json.dump(_json_ready(data),stream,ensure_ascii=False,
@@ -492,9 +518,9 @@ def export_calculated_project_zip(
                         if entry['kind']!='strap':
                             from .project_calculation import element_rows
                             members=[m['name'] for m in entry['network']['members']] if entry['kind']=='network' else [entry['name']]
-                            element_summary.extend(dict(v,model=entry['name'],report=label) for v in element_rows(dict(entry=entry,members=members,result=result,error='')))
+                            element_summary.extend(dict(v,model=entry['name'],report=element_paths.get(v['name'],label)) for v in element_rows(dict(entry=entry,members=members,result=result,error='')))
                         record.update(recalculated_status=status,report=label,
-                                      error=('DIFERENTE DO ÚLTIMO CÁLCULO' if status!=item['last_status'] else ''))
+                                      error='; '.join((['DIFERENTE DO ÚLTIMO CÁLCULO'] if status!=item['last_status'] else [])+element_errors))
                     except Exception as exc:
                         record['error']=f'{type(exc).__name__}: {exc}'
                     index_rows.append(record)

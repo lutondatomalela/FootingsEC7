@@ -62,6 +62,8 @@ def attach_beam_interaction(result,config,project):
             name=b.get('name');base=dict(element=name,scope='Comparações N–My–Mz e reserva de aço para corte/torção; amarração, regiões D e interação integral por verificar.')
             if b.get('internal_rib') or name not in candidates or name not in beams or not b.get('span_sections'):
                 rows.append(dict(base,status='POR VERIFICAR',reason='Secção composta, armadura candidata ou recuperação física do vão indisponível.'));continue
+            if candidates[name].get('candidate_search_state') in ('SEM_CANDIDATO_COMUM','ERRO_PESQUISA','SEM_RESPOSTA','INAPLICAVEL'):
+                rows.append(dict(base,status='POR VERIFICAR',reason='Sem disposição candidata comum para interação; flexão/corte separados são apenas diagnósticos.'));continue
             for actions,section in beam_action_points(b):
                 checkpoint();r=dict(base,section=section,actions=list(actions),status='POR VERIFICAR')
                 try:

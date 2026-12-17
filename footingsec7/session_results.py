@@ -9,8 +9,8 @@ from .connected_workflow import connected_sources, current_component, role
 from .network_dependencies import member_names
 
 
-def current_entry(project, entry, signature):
-    if not signature or foundation_input_fingerprint(project,entry)!=signature:
+def current_entry(project, entry, signature, *, _context=None):
+    if not signature or foundation_input_fingerprint(project,entry,_context=_context)!=signature:
         return False
     if entry['kind']=='network':
         if role(entry)=='alternative':return False
@@ -43,7 +43,7 @@ def prune_results(project, cache, *, affected=(), global_change=False):
         if global_change or entry is None or touched(entry) or affected.intersection(job.get('members',())):continue
         if job.get('result') is None:continue
         try:
-            if current_entry(project,entry,job.get('signature')):kept[key]=job
+            if current_entry(project,entry,job.get('signature'),_context=context):kept[key]=job
         except (ValueError,TypeError,KeyError):continue
     return kept
 
@@ -52,3 +52,34 @@ def cache_job(project,entry,result):
     members=sorted(member_names(entry)) if entry['kind']=='network' else [entry['name']]
     return dict(entry=deepcopy(entry),members=members,error='',result=result,
                 signature=foundation_input_fingerprint(project,entry))
+
+
+def split_current_jobs(project, jobs, cache, *, reuse=True):
+    """Partition planned jobs, never reuse a stale/partial/audit-only result.
+
+    Result status is deliberately not changed: a complete blocked or failing
+    calculation remains blocked or failing. Users can force execution by
+    disabling session reuse. A failed execution (no result) is always retried.
+    """
+    pending=[]; reused={}
+    context=_FingerprintContext(project) if reuse else None
+    for job in jobs:
+        entry=job.get('entry')
+        previous=cache.get(entry['name']) if entry and reuse and not job.get('error') else None
+        if previous is not None and previous.get('result') is not None and not previous.get('error'):
+            result=previous['result']
+            from .foundation_network import NetworkResult
+            coverage=getattr(result,'mesh_audit',{}).get('coverage',{})
+            from .variant_coverage import result_inventory
+            try:
+                complete=(not isinstance(result,NetworkResult) or
+                    (result_inventory(result)['complete_delivery'] and coverage.get('subset') is False and coverage.get('variant_identity_ok') is True
+                     and coverage.get('expected_variants')==coverage.get('attempted_variants')==len(result.cases)>0))
+                valid=(complete and set(previous.get('members',()))==set(job['members'])
+                       and current_entry(project,entry,previous.get('signature'),_context=context))
+            except (ValueError,TypeError,KeyError):valid=False
+            if valid:
+                reused[entry['name']]=dict(previous,entry=entry,members=job['members'])
+                continue
+        pending.append(job)
+    return pending,reused

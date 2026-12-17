@@ -15,7 +15,6 @@ from shapely import constrained_delaunay_triangles
 from .network_continuous_mesh import physical_domains
 from .network_concrete_weight import plan_weight
 from .network_continuous_convergence import pressure_triangle
-from .joint_entry_actions import exterior_station
 from .joint_nominal_tension import nominal_actions, tension_lower_bound
 from .foundation_network import NetworkError
 
@@ -32,6 +31,31 @@ def shifted(w,from_xy,to_xy):
     w=np.asarray(w,float);return np.r_[w[:3],w[3:]+np.cross(np.r_[np.asarray(from_xy)-to_xy,0.],w[:3])]
 
 
+def exterior_station_polygon(base,centre,direction,width,span):
+    """Last positive-area crossing of the complete beam strip. Unlike the
+    legacy convex-only helper, includes disconnected intersections and holes.
+    The eventual terminal and region are independently checked in joint_region.
+    """
+    p=np.asarray(centre,float);u=np.asarray(direction,float)
+    if p.shape!=(2,) or u.shape!=(2,) or not np.isfinite(np.r_[p,u,width,span]).all() or min(width,span)<=0 or abs(np.linalg.norm(u)-1)>1e-8:
+        raise NetworkError('Corte T3: geometria de estação inválida.')
+    if base.geom_type!='Polygon' or not base.is_valid or not base.buffer(1e-8).covers(Point(p)):
+        raise NetworkError('Corte T3: domínio recetor inválido.')
+    v=np.array([-u[1],u[0]]); off=v*width/2
+    extent=max(np.linalg.norm(np.asarray(q)-p) for q in base.exterior.coords)+width+1.
+    strip=Polygon([p-extent*u-off,p+extent*u-off,p+extent*u+off,p-extent*u+off])
+    overlap=base.intersection(strip)
+    def polygons(g):
+        if g.geom_type=='Polygon' and g.area>1e-12:yield g
+        elif hasattr(g,'geoms'):
+            for q in g.geoms:yield from polygons(q)
+    pieces=list(polygons(overlap))
+    if not pieces:raise NetworkError('Corte T3: sem interseção física de área.')
+    station=max(float((np.asarray(q)-p)@u) for g in pieces for q in g.exterior.coords)
+    if not 1e-8<station<span-1e-8:raise NetworkError('Corte T3: plano exterior fora do vão modelado.')
+    return station
+
+
 def joint_region(pad,pads,beams,extension=.5):
     """Union of pad and incident stub polygons; all physical internal boundary
     must coincide with the declared terminal sections. No artificial clipping."""
@@ -42,7 +66,7 @@ def joint_region(pad,pads,beams,extension=.5):
         if pad.name not in (b.start,b.end):continue
         r=rows[i];u=np.asarray(r['direction']);a=np.asarray(r['origin']);L=r['length']
         if b.end==pad.name:a=a+u*L;u=-u
-        v=np.array([-u[1],u[0]]);s=exterior_station(base,a,u,b.b,L)+extension
+        v=np.array([-u[1],u[0]]);s=exterior_station_polygon(base,a,u,b.b,L)+extension
         if s>=L:raise NetworkError('Corte T3: terminal fora do vão.')
         z=a+s*u;off=v*b.b/2;parts.append(Polygon([a-off,z-off,z+off,a+off]))
         ports[b.name]=dict(center=z,axis=u,width=b.b,line=LineString([z-off,z+off]))
@@ -178,3 +202,63 @@ class ContinuousFieldAudit:
             w=shifted(totals[k],origin,p['center']);actions=nominal_actions(w,p['axis']);lower=tension_lower_bound(actions['N_kN'],actions['Mt_kNm'],actions['Mz_kNm'],p['width'],self.pads[0].h)
             pout.append(dict(beam=k,center_m=p['center'].tolist(),axis=p['axis'].tolist(),width_m=p['width'],height_m=self.pads[0].h,mixed_elements=counts[k],discrete_wrench_global=w.tolist(),actions=actions,tension_lower_bound_diagnostic_kN=lower,design_eligible=False))
         return dict(case=self.case['case'],kind=self.case['kind'],origin_m=list(origin),area_m2=region.area,ports=pout,unassigned_elements=unassigned,all_ports_attributed=not unassigned and all(counts[k]>0 for k in ports),selected_nodes=int(inside.sum()),mixed_elements=len(mixed),discrete_external=ext.tolist(),discrete_residual=residual.tolist(),physical_applied=phys['applied'].tolist(),physical_contact_quadrature=phys['ground_quadrature'].tolist(),physical_contact_reconstructed=phys['ground_reconstructed'].tolist(),physical_external=physical.tolist(),physical_quadrature_external=quadrature.tolist(),physical_minus_discrete=(physical-ext).tolist(),beam_weight_kN=phys['beam_weight_kN'],full_element_residual=full.tolist(),scope='Torsor de fronteira discreta (seleção nodal); não é tensão ou fluxo resistente físico. O balanço geométrico independente quantifica a diferença de localização.',design_eligible=False)
+
+    def conforming_volume(self,region,ports,origin):
+        """Independent nodal recovery on an actual conforming boundary.
+
+        Port-adjacent triangles must be wholly outside all soil domains (and
+        hence all pad sources). Only distributed free concrete weight can act
+        on these nodes. Remove the inside share of its consistent nodal load.
+        Full resultant, not a local stress distribution or resistant proof.
+        """
+        origin=np.asarray(origin,float);inside=[];outside=[];tol=1e-8
+        for i,cell in enumerate(self.cells):
+            a=cell.intersection(region).area
+            if a<=tol*cell.area:outside.append(i)
+            elif cell.area-a<=tol*cell.area:inside.append(i)
+            else:raise NetworkError('Corte T3 conforme: elemento atravessa a fronteira.')
+        if not inside or not outside:raise NetworkError('Corte T3 conforme: partição vazia.')
+        if abs(sum(self.cells[i].area for i in inside)-region.area)>max(1e-7,region.area*1e-8):raise NetworkError('Corte T3 conforme: área incompleta.')
+        inn=set(self.faces[inside].ravel());out=set(self.faces[outside].ravel());interface=inn&out
+        groups={k:set() for k in ports}
+        for n in interface:
+            matches=[k for k,p in ports.items() if p['line'].distance(Point(self.xy[n]))<=1e-7]
+            if len(matches)!=1:raise NetworkError('Corte T3 conforme: nó de interface não atribuível.')
+            groups[matches[0]].add(n)
+        for k,ns in groups.items():
+            if len(ns)<2:raise NetworkError('Corte T3 conforme: terminal sem nós suficientes.')
+            # prove that the shared edges cover the complete physical port
+            edges_in=set();edges_out=set()
+            for ii,edges in ((inside,edges_in),(outside,edges_out)):
+                for i in ii:
+                    q=self.faces[i]
+                    for a,b in zip(q,np.roll(q,-1)):
+                        if a in ns and b in ns:edges.add(tuple(sorted((a,b))))
+            common=edges_in&edges_out
+            lines=[LineString(self.xy[list(e)]) for e in common]
+            if not lines or ports[k]['line'].difference(unary_union(lines).buffer(1e-8)).length>1e-7:
+                raise NetworkError('Corte T3 conforme: cobertura incompleta da secção.')
+        # Protect the load split: no ground or pad source can act through
+        # shape functions of triangles incident to an interface node.
+        adjacent=[i for i,q in enumerate(self.faces) if any(n in interface for n in q)]
+        if any(self.cells[i].intersection(self.soil).area>1e-10 for i in adjacent):
+            raise NetworkError('Corte T3 conforme: triângulo adjacente com solo/ações da sapata.')
+        density=self.pads[0].h*self.pads[0].gamma_kN_m3*self.beam_factor
+        f=np.zeros_like(self.applied);wi=np.zeros_like(f);wo=np.zeros_like(f)
+        for i in inside:
+            q=self.faces[i];f[q]+=self.ef[i];wi[q,2]-=self.cells[i].area*density/3
+        for i in outside:
+            q=self.faces[i];wo[q,2]-=self.cells[i].area*density/3
+        ns=sorted(interface)
+        # All interface loads must be exactly the sum of consistent weights.
+        if not np.allclose((self.applied+self.ground)[ns],(wi+wo)[ns],rtol=1e-7,atol=self.tol):
+            raise NetworkError('Corte T3 conforme: cargas nodais de interface incompatíveis.')
+        res=[];total=np.zeros(6)
+        for k,ns in groups.items():
+            ix=sorted(ns);w=wrench_at(self.xy[ix],(f-wi)[ix],ports[k]['center']);total+=shifted(w,ports[k]['center'],origin)
+            res.append(dict(beam=k,nodes=len(ix),wrench=w.tolist(),center_m=ports[k]['center'].tolist(),axis=ports[k]['axis'].tolist(),width_m=ports[k]['width'],height_m=self.pads[0].h,design_eligible=False))
+        phys=self.physical(region,origin,normal=False);ext=phys['applied']+phys['ground_quadrature'];residual=ext+total
+        # independent physical quadrature (not a fitted/corrected traction)
+        limit=self.tol*max(1.,self.domain.length)
+        if np.max(abs(residual))>limit:raise NetworkError('Corte T3 conforme: equilíbrio físico insuficiente.')
+        return dict(ports=res,inside_elements=len(inside),outside_elements=len(outside),physical_external=ext.tolist(),physical_applied=phys['applied'].tolist(),physical_contact_quadrature=phys['ground_quadrature'].tolist(),trace_wrench=total.tolist(),physical_residual=residual.tolist(),equilibrium_ok=True,design_eligible=False,scope='Resultantes nodais em fronteira conforme; peso consistente interior descontado; sem campo resistente qualificado.')

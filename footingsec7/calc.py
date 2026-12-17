@@ -24,12 +24,13 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 from types import SimpleNamespace
 import numpy as np
 from .data import tk, ttk, filedialog, messagebox, simpledialog
-from .soil_limit import is_limit, is_analytical, is_sls_limit, is_uls_limit, validate_limit, qrd_comparison
+from .soil_limit import is_limit, is_analytical, is_sls_limit, is_uls_limit, validate_limit, qrd_comparison, is_estimated_elu, estimated_elu_comparison, estimated_elu_note
 
 from .data import ActionSet, CalculationError, CalculationResult, Check, ContactResult, EPS, Geometry, LONGITUDINAL_BAR_DIAMETERS_MM, Materials, ProjectData, ReactionRow, ReactionTableConfig, Reinforcement, STANDARD_REBAR_SPACINGS_MM, Soil, SoilLayer, TRANSVERSE_BAR_DIAMETERS_MM
 from .inputs import _clip_polygon_halfplane, _rect_gauss_grid, _validate_positive, parse_case_spec, reaction_to_action, selected_reaction_rows
 from .foundation import _column_faces, _horizontal_components_short_long, column_edge_distances, concrete_properties, punching_vrdmax, punching_u0, dead_factor_for_combination, effective_dimensions, effective_gamma_below_base, effective_overburden, foundation_distributed_load, shear_resistance_vrdc, total_overburden
 from .reports import _unique_result_key
+from .action_reference import base_moments, reference_height
 
 @lru_cache(maxsize=24)
 def _gauss_tensor_rule(order: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -120,11 +121,12 @@ def actions_at_base(action: ActionSet, geo: Geometry, include_dead_area: bool = 
     A=geo.B*geo.L
     _,_,w_area=foundation_distributed_load(geo)
     V=action.N+(dead_factor*w_area*A if include_dead_area else 0.0)
-    z=max(0.0,geo.action_height_above_base)
+    z=reference_height(geo.action_height_above_base)
     offset_mx=action.N*geo.column_offset_y if include_column_offset else 0.0
     offset_my=action.N*geo.column_offset_x if include_column_offset else 0.0
-    Mx=action.Mx-action.Hy*z+offset_mx
-    My=action.My+action.Hx*z+offset_my
+    mx,my=base_moments(action.Mx,action.My,action.Hx,action.Hy,z)
+    Mx=mx+offset_mx
+    My=my+offset_my
     return {"V":V,"Hx":action.Hx,"Hy":action.Hy,"H":math.hypot(action.Hx,action.Hy),"Mx":Mx,"My":My,"Mz":action.Mz,"z":z}
 
 
@@ -1495,7 +1497,8 @@ def append_ec2_sls_checks(checks: List[Check], label: str, kind: str, moments: D
 
 def validate_project(p: ProjectData) -> None:
     g,m,s=p.geometry,p.materials,p.soil
-    for name,value in (("B",g.B),("L",g.L),("h",g.h),("bx",g.bx),("ly",g.ly),("D",g.D),("c_nom",g.c_nom),("action_height_above_base",g.action_height_above_base),("fck",m.fck),("fyk",m.fyk),("gamma_c",m.gamma_c),("gamma_s",m.gamma_s),("gamma_unsat",s.gamma_unsat),("gamma_sat",s.gamma_sat),("gamma_water",s.gamma_water)):_validate_positive(name,value)
+    for name,value in (("B",g.B),("L",g.L),("h",g.h),("bx",g.bx),("ly",g.ly),("D",g.D),("c_nom",g.c_nom),("fck",m.fck),("fyk",m.fyk),("gamma_c",m.gamma_c),("gamma_s",m.gamma_s),("gamma_unsat",s.gamma_unsat),("gamma_sat",s.gamma_sat),("gamma_water",s.gamma_water)):_validate_positive(name,value)
+    reference_height(g.action_height_above_base)
     for section, obj, names in (
         ("Geometria", g, ("column_offset_x", "column_offset_y", "base_inclination_deg",
                               "nominal_bar_diameter_mm", "gamma_backfill", "gamma_concrete")),
@@ -1648,11 +1651,18 @@ def _evaluate_structural_cases(cases: List[Dict[str,Any]], p: ProjectData, reb: 
 
 def _append_limit_elu(checks: List[Check], key: str, contact: ContactResult,
                       soil: Soil, combination: str, V_effective: float,
-                      B: float, L: float) -> None:
+                      B: float, L: float, depth: float | None = None) -> None:
+    if is_estimated_elu(soil):
+        try:
+            q=estimated_elu_comparison(soil,V_effective,B,L,contact.centroid_x_m,contact.centroid_y_m,depth)
+            checks.append(Check("GEO — qRd estimado",f"Pressão ELU efetiva — {key}",q["q_ed_kpa"],q["q_rd_kpa"],"kPa",q["utilization"],q["status"],"Hipótese do projetista; EC7 6.5.2",q["note"]))
+        except ValueError as exc:
+            checks.append(Check("GEO — qRd estimado",f"Resistência pendente — {key}",0,0,"kPa",math.inf,"VERIFICAR","EC7 6.5.2",str(exc)))
+        return
     if is_sls_limit(soil):
         checks.append(Check("GEO — por caracterizar", f"Capacidade do terreno — {key}",
             contact.q_max,0,"kPa",math.inf,"VERIFICAR","EC7 6.5.2",
-            "σadm é um limite de ELS; não é resistência ELU e nunca é multiplicada por um fator."))
+            "σadm é um limite de ELS; não é resistência ELU. Estimativa opcional não ativada."))
         return
     try:
         assessment=qrd_comparison(soil,combination,V_effective,B,L,
@@ -1700,7 +1710,7 @@ def _append_elu_case(action: ActionSet, comb: str, case_label: str, p: ProjectDa
                 warnings.append(f"CRÍTICO: {key}: cálculo dos momentos locais não convergiu para a tolerância de 0,25% após refinamento máximo.")
                 checks.append(Check("Validação numérica",f"Convergência da flexão ({key})",mom.get("convergence_relative",math.inf),0.0025,"erro rel.",mom.get("convergence_relative",math.inf)/0.0025,"VERIFICAR","Controlo numérico",mom.get("method","")))
             if is_limit(s):
-                _append_limit_elu(checks,key,contact,s,comb,eq["V_effective"],g.B,g.L)
+                _append_limit_elu(checks,key,contact,s,comb,eq["V_effective"],g.B,g.L,g.D)
             else:
                 for cond in _conditions(s):
                     br=bearing_resistance_ec7(action,g,s,comb,cond,df,variant)
@@ -1743,7 +1753,7 @@ def calculate_manual_project(p: ProjectData) -> CalculationResult:
     warnings=[];checks=[];contacts={};bearing=[];sliding=[];cases=[]
     assumptions=["Acções manuais são valores de cálculo já combinados.","DA1-C1 envolve o peso próprio distribuído da fundação com γG=1,35 e 1,00, retendo a variante mais desfavorável por verificação.","A pressão de água sob a base é separada da pressão efectiva e entra no equilíbrio estrutural.","Base rígida sem tracção com auditoria exacta de equilíbrio.","Contacto parcial é reportado geometricamente; só constitui incumprimento ELS quando existe um critério mínimo de contacto explicitamente definido pelo projeto.","A verificação UPL baseada em esforços já combinados é uma pré-verificação; a verificação formal requer a decomposição de Gdst, Gstb, Qdst e ações da água.","Catálogo de armaduras: longitudinais Ø10/12/16/20/25/32; transversais Ø10/12/16; espaçamentos 100/125/150/175/200 mm."]
     if is_limit(s):
-        assumptions.append("Método por tensão limite: apenas o estado limite escolhido é verificado, sob as hipóteses declaradas; os restantes permanecem pendentes.")
+        assumptions.append(estimated_elu_note(s) if is_estimated_elu(s) else "Método por tensão limite: apenas o estado limite escolhido é verificado, sob as hipóteses declaradas; os restantes permanecem pendentes.")
         warnings.append("CARACTERIZAÇÃO GEOTÉCNICA INCOMPLETA: não foi fornecido um modelo de resistência nem de deformabilidade do solo.")
     for comb,action in (("C1",p.actions_c1),("C2",p.actions_c2)):
         _append_elu_case(action,comb,comb,p,contacts,cases,bearing,sliding,checks,warnings)
@@ -1890,7 +1900,7 @@ def calculate_imported_project(p: ProjectData) -> CalculationResult:
     warnings=[];checks=[];contacts={};bearing=[];sliding=[];cases=[]
     assumptions=[f"Reacções importadas para o nó {cfg.selected_node}.","ELS característica, frequente e quase permanente são tratadas separadamente.","FX/FY são transversais e FZ axial; os esforços são transferidos à base pela altura de referência.","A água é separada da pressão efectiva e a C1 envolve o peso próprio favorável/desfavorável.","Contacto parcial é reportado geometricamente; só constitui incumprimento ELS quando existe um critério mínimo de contacto explicitamente definido pelo projeto.","A verificação UPL baseada em esforços já combinados é uma pré-verificação; a verificação formal requer a decomposição de Gdst, Gstb, Qdst e ações da água.","No modo de ELU genéricas, a avaliação C1/M1 e C2/M2 não reconstrói as combinações DA1 a partir das ações elementares A1/A2 e é identificada como aproximação.","Catálogo de armaduras: longitudinais Ø10/12/16/20/25/32; transversais Ø10/12/16; espaçamentos 100/125/150/175/200 mm."]
     if is_limit(s):
-        assumptions.append("Tensão limite: σadm aplica-se apenas a ELS e qRd apenas a ELU; não se deduz um valor do outro. Deslizamento e assentamentos não são automaticamente verificados.")
+        assumptions.append(estimated_elu_note(s) if is_estimated_elu(s) else "Tensão limite: σadm aplica-se apenas a ELS e qRd apenas a ELU; não se deduz um valor do outro. Deslizamento e assentamentos não são automaticamente verificados.")
         warnings.append("CARACTERIZAÇÃO GEOTÉCNICA INCOMPLETA: σadm isolada não permite comprovar a capacidade resistente GEO/DA1, o deslizamento ou os assentamentos. Confirmar no estudo geotécnico.")
     if cfg.ec7_mode=="all_both":
         warnings.append("LIMITAÇÃO DE COMBINAÇÕES: as mesmas reacções ELU genéricas são avaliadas com M1 e M2. Esta aproximação não reconstrói os efeitos A1 e A2 da DA1. Para uma verificação integral, forneça combinações C1/C2 distintas ou acções elementares.")
@@ -1938,6 +1948,8 @@ def calculate_imported_project(p: ProjectData) -> CalculationResult:
 
 
 def calculate_project(p: ProjectData) -> CalculationResult:
+    from .action_reference import apply_top_reference
+    apply_top_reference(p)
     result = (calculate_imported_project(p) if p.reaction_table.rows and p.reaction_table.selected_node
               else calculate_manual_project(p))
     from .numeric_quality import audit_numeric_quality

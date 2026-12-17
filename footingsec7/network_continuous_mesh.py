@@ -32,7 +32,7 @@ def physical_domains(pads, beams):
     return concrete,plates,soil,audit
 
 
-def continuous_mesh(pads,beams,step,*,max_nodes=8000,embedded_contact=False):
+def continuous_mesh(pads,beams,step,*,max_nodes=8000,embedded_contact=False,section_lines=()):
     """Delaunay with explicit segment recovery, including holes and interior
     soil boundaries; reject incomplete coverage and low quality."""
     from scipy.spatial import Delaunay, QhullError
@@ -45,6 +45,14 @@ def continuous_mesh(pads,beams,step,*,max_nodes=8000,embedded_contact=False):
     xmin,ymin,xmax,ymax=concrete.bounds
     if ((xmax-xmin)/step+1)*((ymax-ymin)/step+1)>100000:raise NetworkError('Rede contínua: geração de sementes excede limite.')
     linework=concrete.boundary if embedded_contact else unary_union([concrete.boundary,*[p.boundary for p in plates]])
+    if section_lines:
+        if not embedded_contact or any(g.geom_type!='LineString' or g.is_empty or not g.is_valid or g.difference(concrete.buffer(1e-8)).length>1e-7 for g in section_lines):raise NetworkError('Rede T3: secções de malha inválidas.')
+        # Insert terminal vertices into boundary before noding: avoid
+        # zero-length slivers when a computed endpoint is 1e-15 m off it.
+        from shapely.ops import snap
+        from shapely.geometry import MultiPoint
+        terminal_points=MultiPoint([q for line in section_lines for q in (line.coords[0],line.coords[-1])])
+        linework=unary_union([snap(linework,terminal_points,1e-8),*section_lines])
     lines=list(linework.geoms) if hasattr(linework,'geoms') else [linework]
     points=[];index={};segments=set()
     def add(a):
@@ -104,7 +112,15 @@ def continuous_mesh(pads,beams,step,*,max_nodes=8000,embedded_contact=False):
         if len(points)==old:raise NetworkError('Rede contínua: refinamento sem progresso; geometria/qualidade não demonstrada.')
     else:raise NetworkError('Rede contínua: limite de iterações de refinamento.')
     if embedded_contact:
-        return _triangle_contact_mesh(points,inter,concrete,plates,soil,volume,pads,max_nodes)
+        result=_triangle_contact_mesh(points,inter,concrete,plates,soil,volume,pads,max_nodes)
+        if section_lines:
+            xy=result['xy'];edges={tuple(sorted((a,b))) for q in result['faces'] for a,b in zip(q,q[1:]+q[:1])}
+            edge_lines=[LineString(xy[list(e)]) for e in sorted(edges)];edge_tree=STRtree(edge_lines)
+            for line in section_lines:
+                hit=[edge_lines[i] for i in edge_tree.query(line.buffer(1e-8),predicate='intersects') if edge_lines[i].difference(line.buffer(1e-8)).length<=1e-8]
+                if not hit or line.difference(unary_union(hit).buffer(1e-8)).length>1e-7:raise NetworkError('Rede T3: secção conforme não recuperada.')
+            result['audit']['conforming_sections']=len(section_lines)
+        return result
     quads=[];owners=[];weights=defaultdict(float);by_pad=[defaultdict(float) for p in pads];free=defaultdict(float);triangles=[]
     for ids0 in inter:
         ids=list(map(int,ids0));a,b,c=[points[i] for i in ids];signed=np.linalg.det(np.column_stack((b-a,c-a)))

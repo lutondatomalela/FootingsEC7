@@ -70,14 +70,26 @@ def candidate_checks(result, config, project):
     beam_candidates={r['element']:r for r in result.design_screen if r.get('section','').startswith('Viga')}
     beams={b.get('name') or f'{b["start"]}_{b["end"]}':b for b in config.get('beams',[])}
     angles={p['name']:radians(p.get('angle_deg',0.)) for p in config.get('members',[])}
+    from .plate_field_coverage import REASONS
+    pending_fields={(r['case'],r['kind']):r['plates'] for r in result.mesh_audit.get('plate_field_coverage',{}).get('pending_by_case',[])}
+    individual=result.mesh_audit.get('individual_design')
+    if individual:
+        from .network_individual_design import plate_candidates
+        faces=plate_candidates(result);case_stats={}
+        for r in individual.get('case_stats',[]):case_stats.setdefault((r['case'],r['kind']),[]).append(r)
     for index,c in enumerate(result.cases):
         report('Verificações EC2',index,len(result.cases),c.case)
         if c.status!='VERIFICAR' or c.kind!='ELU':continue
         out=[]; peaks={}
+        pending=pending_fields.get((c.case,c.kind),{})
+        for n,code in pending.items():
+            for k in ('x','y'):out.append(_pending(n,'Corte da placa '+k,REF,REASONS[code]))
         # Per-metre shear screen: compare mean shell resultants in local axes;
         # not a critical-section design and not proof of longitudinal anchorage.
-        for e in c.plate_elements:
-            n=e['pad'];a=angles.get(n,0.);u,v=cos(a),sin(a)
+        for e in ([] if individual else c.plate_elements):
+            n=e['pad']
+            if n in pending:continue
+            a=angles.get(n,0.);u,v=cos(a),sin(a)
             if 'Vx_kN_m' not in e or 'Vy_kN_m' not in e:continue
             qx,qy=e['Vx_kN_m'],e['Vy_kN_m']
             for k,q in [('x',qx*u+qy*v),('y',-qx*v+qy*u)]:
@@ -93,13 +105,38 @@ def candidate_checks(result, config, project):
                     f'Média de Gauss, elemento {tag}; As candidata, sem ancoragem ou secção crítica validada. Excedência indicativa, não rotura demonstrada.')
                 row['status']='CANDIDATO DESFAVORÁVEL' if row['status']=='NÃO OK' else row['status'];out.append(row)
             except (ValueError,ArithmeticError) as exc:out.append(_pending(n,'Corte da placa '+k,REF,str(exc)))
+        if individual:
+            stats={(r['element'],r['face']):r for r in case_stats.get((c.case,c.kind),[])}
+            for m in config.get('members',[]):
+                n=m['name']
+                for face in ('x_inf','x_sup','y_inf','y_sup'):
+                    st=stats.get((n,face));r=faces.get((n,face));title='Corte RAW da placa — '+face
+                    if not st or not r:
+                        out.append(_pending(n,title,REF,'Campo/candidato físico da face indisponível.'));continue
+                    try:
+                        limit,*_=shear_resistance_vrdc(r['As_provided'],r['d_mm'],project.materials)
+                        row=_comparison(n,title,st['shear_raw'],limit,'kN/m',REF,f"Gauss RAW {st['shear_tag']}; base da face, sem crédito de reforço local não ancorado. Comparação indicativa, não secção crítica.")
+                        row['status']='CANDIDATO DESFAVORÁVEL' if row['status']=='NÃO OK' else row['status'];out.append(row)
+                    except (ValueError,ArithmeticError) as exc:out.append(_pending(n,title,REF,str(exc)))
         for action in c.beam_actions:
             n=action.get('name');b=beams.get(n);r=beam_candidates.get(n)
             if action.get('internal_rib'):
                 out.append(_pending(n or '?','Corte/torção da nervura',REF,'Esforços incrementais; exige secção composta.'));continue
             if not b or not r or not r.get('beam_bar_diameter_mm'):
                 out.append(_pending(n or '?','Corte/torção da viga',REF,'Sem candidato longitudinal definido.'));continue
-            for values,end in beam_action_points(action):
+            # Preserve comparisons for adverse common candidates; a separated
+            # fallback is not a single geometry for simultaneous checks.
+            if r.get('candidate_search_state') in ('SEM_CANDIDATO_COMUM','ERRO_PESQUISA','SEM_RESPOSTA','INAPLICAVEL'):
+                out.append(_pending(n,'Corte/torção da viga',REF,'Sem candidato conjunto; dados separados de flexão/corte são apenas diagnósticos.'))
+                continue
+            # Legacy response without recovered span stations: missing or
+            # truncated ends are explicit pending evidence, never silently
+            # omitted from the section comparisons.
+            points=beam_action_points(action) if action.get('span_sections') else [(action.get('end_'+end),end) for end in ('A','B')]
+            for values,end in points:
+                if values is None or not hasattr(values,'__len__') or len(values)!=6:
+                    out.append(_pending(n,'Corte/torção da viga '+end,REF,'Extremo sem seis componentes concomitantes.'))
+                    continue
                 try:
                     v=beam_biaxial_shear_torsion_screen(values,b['b']*1000,b['h']*1000,r['d_mm'],project.geometry.c_nom*1000,r.get('beam_stirrup_diameter_mm',16.),r['beam_bar_diameter_mm'],project.materials)
                     row=_comparison(n,'Triagem Vy–Vz–T, secção '+end,v['interaction_biaxial_screen'],1.,'—',REF,

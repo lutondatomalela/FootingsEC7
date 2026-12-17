@@ -10,7 +10,7 @@ from shapely.geometry import Polygon, LineString
 from shapely.ops import unary_union
 from shapely.affinity import translate
 from .joint_pad_wrench import whole_pad_balance
-from .joint_port_geometry import rectangular_joint
+from .joint_port_geometry import isolated_joint
 from .joint_entry_actions import recover_entry_action
 
 
@@ -67,7 +67,7 @@ def union_geometry(base, stubs, h):
                 all_ports_unique=all(r['unique_exterior_cut'] for r in rows))
 
 
-def audit_joint_budget(raw, member, geometry, cfg_member, cfg_beams):
+def audit_joint_budget(raw, member, geometry, cfg_member, cfg_beams, *, allow_circular=False):
     """Replace nominal beam-end actions by cut + distributed weight exactly.
 
     Then report overlap-only hypothetical correction (no recalculation) and
@@ -87,7 +87,8 @@ def audit_joint_budget(raw, member, geometry, cfg_member, cfg_beams):
     for b in rows:
         name=b['name'];side=expected[name];spec=cfg_beams[name]
         if (b['start'],b['end'])!=(spec['start'],spec['end']):raise ValueError('Extremidades físicas incompatíveis.')
-        base,face=rectangular_joint(cfg_member,geometry,b['global_'+side]);
+        if any(spec.get(k) and str(b.get('node_'+label))!=str(spec[k]) for label,k in [('A','start_node'),('B','end_node')]):raise ValueError('Nó de extremidade incompatível.')
+        base,face,_=isolated_joint(cfg_member,geometry,b['global_'+side],allow_circular=allow_circular);
         p=recover_entry_action(b,side,base,float(spec['b']));key=name+'/'+side
         cuts[key]=wrench_at_origin(p['action_cut_global_6d'],np.r_[p['cut_xy_m'],0.],origin)
         weights[key]=wrench_at_origin(p['stub_weight_global_6d_at_node'],np.r_[p['nominal_xy_m'],0.],origin)

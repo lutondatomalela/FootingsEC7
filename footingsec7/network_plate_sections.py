@@ -27,8 +27,10 @@ def recover_shell_elements(ops, pads, nodes, quads, *, exclude_pads=(), only_pad
     """
     lookup={n.tag:n for n in nodes}
     output=[]
-    for idx,(pad_index,a,b,c,d) in enumerate(quads):
+    for idx,(pad_index,*tags) in enumerate(quads):
         if pad_index in exclude_pads or (only_pads is not None and pad_index not in only_pads):continue
+        if len(tags)!=4:raise NetworkError("Recuperação ShellMITC4: topologia distinta requer adaptador explícito.")
+        a,b,c,d=tags
         tag=400000+idx
         # OpenSees Linear pode conservar tensões se a força interna não foi
         # pedida; forçar actualização do estado antes de ler os pontos Gauss.
@@ -71,7 +73,7 @@ def recover_shell_elements(ops, pads, nodes, quads, *, exclude_pads=(), only_pad
         if area<=1e-10 or abs(sum(w)-area)>max(1e-9,area*1e-8):raise NetworkError(f'ShellMITC4 {tag}: área nula.')
         output.append(dict(element=tag,pad=pads[pad_index].name,area_m2=area,
             center_x_m=sum(x for x,_ in corners)/4.,center_y_m=sum(y for _,y in corners)/4.,
-            corners=corners,local_gauss=gp,global_gauss=global_gp.tolist(),gauss_area_weights_m2=w.tolist(),local_basis_X=[float(ux),float(uy)],
+            corners=corners,node_tags=[a,b,c,d],global_nodal_forces=np.asarray(force,dtype=float).reshape(4,6).tolist(),local_gauss=gp,global_gauss=global_gp.tolist(),gauss_area_weights_m2=w.tolist(),local_basis_X=[float(ux),float(uy)],
             Nxx_kN_m=N[0],Nyy_kN_m=N[1],Nxy_kN_m=N[2],
             Mxx_kNm_m=M[0],Myy_kNm_m=M[1],Mxy_kNm_m=M[2],
             Vx_kN_m=Q[0],Vy_kN_m=Q[1],

@@ -10,7 +10,6 @@ import shapely
 from shapely.geometry import LineString, Polygon
 from shapely.geometry.polygon import orient
 from shapely.strtree import STRtree
-from .network_plate_sections import _cut_quad_interval
 from .physical_plate_cuts import EPS, _global
 from .foundation import concrete_properties
 
@@ -40,6 +39,34 @@ def gauss_trace(element, point):
     return N@values
 
 
+def exact_interior_interval(corners, center, inward):
+    """Unshifted Q4/line intersection, one-sided when on a mesh edge.
+
+    Return transverse coordinates along (-inward_y, inward_x). A previous
+    normal offset selected the side but also moved the intersection on skew
+    Q4s: Gauss evaluation on the original line could then lie outside the
+    element. Here only side selection uses a tolerance; no offset geometry,
+    smoothing, extrapolation beyond the physical cell, or imposed closure.
+    """
+    xy=np.asarray(corners,float);c=np.asarray(center,float);n=np.asarray(inward,float)
+    if xy.shape!=(4,2) or c.shape!=(2,) or n.shape!=(2,) or not np.isfinite(np.r_[xy.ravel(),c,n]).all() or abs(np.linalg.norm(n)-1)>1e-8:
+        raise ValueError('Geometria Q4/traço inválida.')
+    rel=xy-c;t=np.array([-n[1],n[0]]);d=rel@n;v=rel@t
+    tol=max(1e-10,32*np.finfo(float).eps*max(1.,np.max(np.abs(xy)),np.max(np.abs(c))))
+    d[np.abs(d)<=tol]=0.
+    # The inward half-plane must contain actual cell area. A coincident
+    # edge belonging to the exterior cell is not a second contribution.
+    if np.max(d)<=0 or np.min(d)>0:return None
+    cuts=[float(v[i]) for i in range(4) if d[i]==0.]
+    for i in range(4):
+        j=(i+1)%4
+        if d[i]*d[j]<0:
+            a=d[i]/(d[i]-d[j]);cuts.append(float(v[i]+a*(v[j]-v[i])))
+    if len(cuts)<2:return None
+    lo,hi=min(cuts),max(cuts)
+    return (lo,hi) if hi-lo>1e-10 else None
+
+
 class StripField:
     def __init__(self, field, elements):
         self.field=field;self.p=field.p
@@ -65,7 +92,7 @@ class StripField:
             search=seg.buffer(2e-7)
             local_ranges=[]
             for k in self.tree.query(search):
-                e=self.elements[int(k)];interval=_cut_quad_interval(e['corners'],c,-n[0],-n[1])
+                e=self.elements[int(k)];interval=exact_interior_interval(e['corners'],c,-n)
                 if interval is None:continue
                 lo,hi=max(-half,interval[0]),min(half,interval[1]);dl=hi-lo
                 if dl<=1e-9:continue

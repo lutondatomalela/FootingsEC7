@@ -22,10 +22,12 @@ def accepted(c):
 
 
 def counts(r):
+    from .continuous_pressure_evidence import raw_solved
     return dict(total=len(r.cases),accepted=sum(accepted(c) for c in r.cases),
+                raw_solved=sum(raw_solved(c) for c in r.cases),
                 blocked=sum(c.status=='BLOQUEADO' for c in r.cases),
                 rejected=sum(c.status=='NÃO OK' for c in r.cases),
-                without=sum(c.status not in ('NÃO OK','BLOQUEADO') and not accepted(c) for c in r.cases))
+                without=sum(c.status not in ('NÃO OK','BLOQUEADO') and not accepted(c) and not raw_solved(c) for c in r.cases))
 
 
 def _fmt(v, decimals=2):
@@ -40,6 +42,8 @@ def _fmt(v, decimals=2):
 def envelopes(r):
     """Keep exact governing concomitant case; absolute w, signed value retained."""
     from .beam_span_actions import beam_action_points
+    from .variant_coverage import result_inventory
+    if result_inventory(r)["invalid"]:return [],[]
     pads={}; beams={}
     for c in r.cases:
         if not accepted(c):continue
@@ -69,15 +73,31 @@ def summary_text(r):
     n=counts(r);pads,beams=envelopes(r)
     lines=[f'{r.name} — {r.status}',
         f'{n["accepted"]}/{n["total"]} variantes aceites · {n["rejected"]} rejeitadas · {n["blocked"]} bloqueadas · {n["without"]} sem resposta',
-        LIMITATION,'','SAPATAS — envolvente parcial ELS (pressão efetiva; assentamento de referência)',
+        LIMITATION]
+    if n['raw_solved']:
+        lines.append(f'{n["raw_solved"]} variantes T3 resolvidas em bruto — bloqueadas para dimensionamento; não incluídas nas envolventes resistentes.')
+    review=r.mesh_audit.get('review_overview',{})
+    if review:
+        lines+=['','PRIORIDADES DE REVISÃO (não equivalem a aprovação)']
+        for area,status,note in review.get('inputs',[]):
+            lines.append(f'{area}: {status} — {note}')
+        for area,bad,pending,limit,note in review.get('checks',[]):
+            lines.append(f'{area}: '+(f'{bad} desfavoráveis, {pending} pendentes, {limit} comparações com limite satisfeito.' if bad is not None else 'Sem registos nesta amostra.'))
+    overlap=r.mesh_audit.get('concrete_overlap',{})
+    if overlap.get('nominal_duplicate_volume_m3'):
+        lines.append(f"Sobreposição nominal de betão: {overlap['nominal_duplicate_volume_m3']:.3f} m³ — confirmar cotas e peso; sem correção automática.")
+    lines+=['','SAPATAS — envolvente parcial ELS (pressão efetiva; assentamento de referência)',
         'Sapata                 qmax [kPa]   w ref [mm]   w máx [mm]   contacto mín.']
     for p in pads:
         lines.append(f'{p["name"]:<22} {_fmt(p["q"]):>10} {_fmt(p["w"]):>12} {_fmt(p["w_max"]):>12} {_fmt(100*p["contact"]):>10}%')
     if not pads:lines.append('Sem resultados ELS aceites.')
-    pressure=[(v['ratio'],c.case,n,v) for c in r.cases for n,v in c.horizontal_audit.get('els_pressure',{}).items()]
+    from .variant_coverage import result_inventory
+    inv=result_inventory(r);lines.append("Identidade das variantes: "+inv["state"])
+    eligible=[c for c in r.cases if accepted(c)] if not inv["invalid"] else []
+    pressure=[(v['ratio'],c.case,n,v) for c in eligible for n,v in c.horizontal_audit.get('els_pressure',{}).items() if v.get('ratio') is not None]
     if pressure:
         u,case,name,v=max(pressure,key=lambda x:x[0]);lines.append(f'Comparação σadm: {name} / {case} = {v["q_kPa"]:.2f}/{v["limit_kPa"]:.2f} kPa ({100*u:.3f}%) | {v["status"]}.')
-    sliding=[(c.horizontal_audit["ec7_sliding_screen"]["utilization"],c.case) for c in r.cases if c.horizontal_audit.get('ec7_sliding_screen',{}).get('utilization') is not None]
+    sliding=[(c.horizontal_audit["ec7_sliding_screen"]["utilization"],c.case) for c in eligible if c.horizontal_audit.get('ec7_sliding_screen',{}).get('utilization') is not None]
     if sliding:
         u,case=max(sliding);lines.append(f'Deslizamento EC7 (triagem drenada, Rp=0): max Hd/Rd={u:.3f} ({case}); DA1 e mecanismos locais por verificar.')
     lines+=['','VIGAS — envolvente parcial ELU, secções extremas no vão (valores absolutos, não concomitantes)',
@@ -116,25 +136,58 @@ def _tables(r,config=None):
     name,token=display_name(r.name)
     yield 'Estado e âmbito', ['Parâmetro','Valor'], [
         ['Conjunto',name],['Referência interna do conjunto',token or '—'],['Estado',r.status],['Variantes',n['total']],['Aceites numericamente',n['accepted']],
-        ['Rejeitadas',n['rejected']],['Bloqueadas',n['blocked']],['Sem resposta',n['without']],['Método',r.method],['Limitação',LIMITATION]]
+        ['Rejeitadas',n['rejected']],['Bloqueadas',n['blocked']],*([['Resolvidas em bruto T3',n['raw_solved']]] if n['raw_solved'] or r.mesh_audit.get('continuous_pressure_evidence') else []),['Sem resposta',n['without']],['Método',r.method],['Limitação',LIMITATION]]
     if r.mesh_audit:
         a=r.mesh_audit
         yield 'Discretização efetiva', ['Parâmetro','Valor'], [
-            ['Solicitada',' × '.join(map(str,a['requested']))],['Utilizada',' × '.join(map(str,a['used']))],
-            ['Recuperação automática', 'Sim' if a['recovered'] else 'Não'],['Âmbito',a['scope']]]
+            ['Solicitada',' × '.join(map(str,a.get('requested',[]))) or '—'],['Utilizada',' × '.join(map(str,a.get('used',[]))) or '—'],
+            ['Recuperação automática', ('Sim' if a['recovered'] else 'Não') if 'recovered' in a else '—'],['Âmbito',a.get('scope','—')]]
         yield 'Tentativas de malha', ['nx','ny','Estado','Nós','Elementos','Diagnóstico'], [
-            [v.get(k) for k in ('nx','ny','status','nodes','elements','reason')] for v in a['attempts']]
+            [v.get(k) for k in ('nx','ny','status','nodes','elements','reason')] for v in a.get('attempts',[])]
+    if r.mesh_audit.get('concrete_overlap'):
+        from .model_overlap import overlap_summary,overlap_rows,OVERLAP_HEADERS
+        a=r.mesh_audit['concrete_overlap']
+        yield 'Sobreposição nominal de betão — diagnóstico',['Parâmetro','Valor'],overlap_summary(a)
+        yield 'Sobreposição nominal por viga',OVERLAP_HEADERS,list(overlap_rows(a))
+    if r.mesh_audit.get('overlap_energy'):
+        audit=r.mesh_audit['overlap_energy']
+        yield 'Energia nominal em sobreposições — apenas auditoria',['Caso','Tipo','Estado','Energia nominal (kNm)','Energia em sobreposição (kNm)','Fração','Motivo'],[[v.get(k) for k in ('case','kind','status','nominal_energy_kNm','overlap_energy_kNm','overlap_fraction','reason')] for v in audit['cases']]
+        yield 'Âmbito da energia nominal',['Observação'],[[audit['scope']]]
     if r.mesh_audit.get('strip_conformity_plan'):
         fields=('member','physical_element','id','status','reason','target_area_m2')
         yield 'Malha — estações físicas das faixas',list(fields),[[v.get(k) for k in fields] for v in r.mesh_audit['strip_conformity_plan']]
+    if r.mesh_audit.get('normal_patch_audit'):
+        from .local_mesh_evidence import PATCH_HEADERS,patch_rows
+        yield 'Refinamento normal bilateral — evidência geométrica',list(PATCH_HEADERS),list(patch_rows(r))
     if r.mesh_audit.get('coverage'):
         yield 'Cobertura do cálculo',['Parâmetro','Valor'],list(r.mesh_audit['coverage'].items())
     yield 'Picos MEF (diagnóstico)', ['Caso','Fundação','Campo','Área (m²)','Elementos','P95','P99','Máximo abs.','Pico assinado','Elemento','X (m)','Y (m)','Fração acima P99','Âmbito'], [[c.case]+[v.get(k) for k in ('pad','field','area_m2','elements','p95','p99','maximum','signed_peak','peak_element','peak_x_m','peak_y_m','area_above_p99','scope')] for c in r.cases for v in c.horizontal_audit.get('shell_peak_diagnostics',[])]
     yield 'Equilíbrio extremos de vigas',['Caso','Viga','Residual F (kN)','Residual M (kNm)','Âmbito'],[[c.case]+[v.get(k) for k in ('beam','residual_force_kN','residual_moment_kNm','scope')] for c in r.cases for v in c.horizontal_audit.get('beam_end_balance',[])]
-    if any(c.horizontal_audit.get('physical_plate_cuts') for c in r.cases):
+    if any(c.horizontal_audit.get('residual_shear_checks') for c in r.cases):
+        fields=('case','element','physical_element','support_node','station','VEd_kN','VRdc_min_reference_kN','comparison_ratio','comparison','scope_status','status','reason')
+        yield 'Cortes residuais — referência mínima EC2 6.2.2', ['Caso','Fundação','Placa física','Nó','Secção','VEd (kN)','VRd,c ref. (kN)','Razão indicativa','Comparação','Âmbito','Estado','Motivo'], [[v.get(k) for k in fields] for c in r.cases for v in c.horizontal_audit.get('residual_shear_checks',[])]
+    if 'physical_cut_manifest' in r.mesh_audit:
+        from .cut_evidence import export_coverage
+        fields=('caso','tipo','estado_caso','previstos','registados','estacoes_por_definir','diagnostico','quantidade')
+        yield 'Cobertura dos cortes físicos — diagnóstico, não resistência', ['Caso','Tipo','Estado do caso','Cortes previstos','Registados','Definição pendente','Diagnóstico','Quantidade'],[[v.get(k) for k in fields] for v in export_coverage(r)]
+    if r.mesh_audit.get('physical_cut_manifest',{}).get('stations') or any(c.horizontal_audit.get('physical_plate_cuts') for c in r.cases):
         from .physical_plate_cuts import export_rows
-        fields=('caso','elemento','placa_fisica','corte','lado_particao','largura_m','d_referencia_m','Fz_kN','M_tracao_inferior_assinado_kNm','estado','motivo')
-        yield 'Cortes integrais da placa — resultantes não locais', ['Caso','Fundação de origem','Placa física','Corte','Partição','Largura (m)','d ref. (m)','Fz (kN)','M inferior assinado (kNm)','Estado','Motivo'], [[v.get(k) for k in fields] for v in export_rows(r)]
+        fields=('caso','elemento','placa_fisica','corte','lado_particao','largura_m','d_referencia_m','Fz_kN','M_tracao_inferior_assinado_kNm','estado','motivo','acao_necessaria')
+        yield 'Cortes integrais da placa — resultantes não locais', ['Caso','Fundação de origem','Placa física','Corte','Partição','Largura (m)','d ref. (m)','Fz (kN)','M inferior assinado (kNm)','Estado','Motivo','Ação necessária'], [[v.get(k) for k in fields] for v in export_rows(r)]
+        if any(v.get('element_partition_6d') for c in r.cases for v in c.horizontal_audit.get('physical_plate_cuts',[])):
+            from .physical_plate_cuts import export_discrete_partition_rows
+            fields=('caso','elemento','placa_fisica','corte','limite','lado','estado','equilibrio','continuo_qualificado','nmv_estado','nmv_conditional','nmv_motivo')
+            yield 'Cortes discretos 6D e N–M–V — diagnóstico condicionado',list(fields),[[v.get(k) for k in fields] for v in export_discrete_partition_rows(r)]
+        if any(c.horizontal_audit.get('physical_cut_nodal_plate_audit') for c in r.cases):
+            def components(values):
+                return ' / '.join('—' if x is None else format(x,'.6g') for x in values) if values is not None else '—'
+            def plate_audit_rows():
+                for c in r.cases:
+                    for owner,v in c.horizontal_audit.get('physical_cut_nodal_plate_audit',{}).items():
+                        ref=v.get('nodal_reference',{})
+                        yield [c.case,owner,ref.get('status'),components(ref.get('residual')),components(v.get('contact_centroid_transport')),components(v.get('contact_measure_error')),components(v.get('contact_clipping_error')),ref.get('reason') or ref.get('scope')]
+            yield 'Referência nodal dos cortes — diagnóstico sem crédito resistente', ['Caso','Placa física','Estado','Residual 6D','Transporte 6D','Medida 6D','Recorte 6D','Âmbito'],list(plate_audit_rows())
+            yield 'Ordem das componentes do torsor', ['Forças (kN)','Momentos (kNm)','Âmbito'],[['Fx / Fy / Fz','Mx / My / Mz','Limites concomitantes dos cortes individuais no XLSX; não são fluxos de casca.']]
     if any(c.horizontal_audit.get('discrete_strip_patches') for c in r.cases):
         from .discrete_strip_patch import export_rows as patch_rows
         fields=('caso','member','physical_element','id','status','patch_cells','coverage_target','coverage_patch','target_geometry_match','geometry_hausdorff_m','interior_max_residual','max_relative_residual','reason')
@@ -148,7 +201,7 @@ def _tables(r,config=None):
         fields=('caso','member','physical_element','id','status','width_requested_m','width_intersected_m','width_complete','local_6d','nodal_action_reaction_residual','N_tension_kN','M_bottom_kNm','V_kN','reason')
         yield 'Traços locais consistentes — diagnóstico',list(fields),[[v.get(k) for k in fields] for v in trace_rows(r)]
         from .section_nm import export_rows as nm_rows
-        fields=('caso','member','id','status','N_tension_kN','M_bottom_kNm','M_min_kNm','M_max_kNm','As_top_mm2','As_bottom_mm2','reason')
+        fields=('caso','member','id','status','N_tension_kN','M_bottom_kNm','M_min_kNm','M_max_kNm','As_top_mm2','As_bottom_mm2','comparison_performed','candidate_complete','blocker','candidate_source_reason','reason')
         yield 'Interação uniaxial N-M — comparação candidata',list(fields),[[v.get(k) for k in fields] for v in nm_rows(r)]
     if r.mesh_audit.get('strip_conformity_plan'):
         from .discrete_strip_patch import head_rows
@@ -210,7 +263,34 @@ def _tables(r,config=None):
         yield 'EC2 — comparações dos candidatos', ['Caso','Elemento','Verificação','Atuante','Limite','Unidade','Estado','Hipóteses / referência'], [[c.case,v['element'],v['check'],v['effect'],v['limit'],v['unit'],v['status'],v['note']+' '+v['reference']] for c in r.cases for v in c.horizontal_audit.get('ec2_candidate_checks',[])]
     if any(c.horizontal_audit.get('ec7_sliding_screen',{}).get('combined_interaction') for c in r.cases):
         yield 'Atrito Hx–Hy–Mz — modelo discreto', ['Caso','Estado','Limite inferior','Limite superior'], [[c.case,v.get('status'),v.get('lambda_outer'),v.get('lambda_inner',v.get('lambda_upper'))] for c in r.cases if (v:=c.horizontal_audit.get('ec7_sliding_screen',{}).get('combined_interaction'))]
+    from .review_overview import CANDIDATE_HEADERS,candidate_search_rows
+    search=list(candidate_search_rows(r))
+    if search:yield 'Pesquisa de armaduras — estado por secção',CANDIDATE_HEADERS,search
+    if r.mesh_audit.get('plate_field_coverage'):
+        from .plate_field_coverage import HEADERS as PLATE_FIELD_HEADERS,report_rows
+        yield 'Cobertura dos campos das placas físicas',PLATE_FIELD_HEADERS,list(report_rows(r))
     yield 'Candidatos EC2 — triagem', ['Elemento','Secção','MEd','Caso','Armadura','wk (mm)','Utilização','Observação'], [[v.get(k) for k in ('element','section','MEd','MEd_case','bars','wk_mm','screen_utilization','reason')] for v in r.design_screen]
+    if r.mesh_audit.get('individual_design'):
+        from .individual_reports import tables as individual_tables
+        yield from list(individual_tables(r))[5:]
+    if any(v.get('rebar_search_code') for v in r.design_screen):
+        yield 'Pesquisa de armaduras — limites da triagem de flexão', ['Elemento','Direção','MEd (kNm/m)','MRd máximo da triagem (kNm/m)','Pares admissíveis sem momento','Pares ELU X exterior','Pares ELU Y exterior (diagnóstico)','Motivo / âmbito'], [[v.get('element'),v.get('section'),v.get('MEd'),v.get('rebar_screen_MRd_max_kNm_m'),v.get('rebar_screen_geometric_pairs'),v.get('rebar_screen_flexural_pairs'),v.get('rebar_screen_reverse_order_pairs'),v.get('reason','')+' '+v.get('rebar_screen_scope','')] for v in r.design_screen if v.get('rebar_search_code')]
+    from .native_review import report_tables as native_review_tables
+    yield from native_review_tables(r)
+    from .peak_mechanics import tables as peak_tables
+    yield from peak_tables(r)
+    from .peak_joint_evidence import tables as joint_tables
+    yield from joint_tables(r)
+    from .simple_joint_scope import HEADERS as SIMPLE_JOINT_HEADERS,rows as simple_joint_rows
+    if r.mesh_audit.get('simple_joint_scope'):yield 'Regiões D e amarração reta — âmbito simples',SIMPLE_JOINT_HEADERS,list(simple_joint_rows(r))
+    if any(v.get('rebar_peak_P99_kNm_m') is not None for v in r.design_screen):
+        yield 'Concentração de momentos — diagnóstico sem redução', ['Elemento','Direção','Caso','Máx. (kNm/m)','P95 (kNm/m)','P99 (kNm/m)','Área elemento máx. (m²)','Área acima do limite da triagem (%)','Âmbito'], [[v.get('element'),v.get('section'),v.get('MEd_case'),v.get('rebar_peak_max_kNm_m'),v.get('rebar_peak_P95_kNm_m'),v.get('rebar_peak_P99_kNm_m'),v.get('rebar_peak_area_m2'),100*v['rebar_peak_fraction_above_screen'] if v.get('rebar_peak_fraction_above_screen') is not None else None,v.get('rebar_peak_scope')] for v in r.design_screen if v.get('rebar_peak_P99_kNm_m') is not None]
+    from .punching_beta import BETA_AUDIT_HEADERS,beta_audit_rows
+    beta_rows=list(beta_audit_rows(r))
+    if beta_rows:
+        # PDF/HTML keep case and support node on every row; the XLSX sheet
+        # retains separate columns and both numerical comparison directions.
+        yield 'Punçoamento — aplicabilidade de β simplificado', ['Caso','Fundação / nó','Classe face / controlo','β solicitado','Contornos comparados / recurso ao geral','Simpl. ≤ 1 e geral > 1 / inverso','Estado e fundamento'], [[v[0],str(v[1])+' / '+str(v[2]),str(v[3])+' / '+str(v[4]),v[5],f'{v[6]} / {v[9]}',f'{v[7]} / {v[8]}',v[11]+' — '+v[10]+' — '+v[12]] for v in beta_rows]
     if any(v.get('section','').startswith('Punçoamento —') for v in r.design_screen):
         yield 'Punçoamento — armadura comum ELU', ['Fundação','Nó','Estado','Fiadas','Asw/sr req. (mm²/mm)','vRd,cs u1 (MPa)','Casos avaliados','Observação'], [[v.get(k) for k in ('element','node','status','bars','Asw_sr_required_mm2_per_mm','vRd_cs_u1_MPa','elu_evaluated','reason')] for v in r.design_screen if v.get('section','').startswith('Punçoamento —')]
     if any(c.horizontal_audit.get('punching_d_regions') for c in r.cases):
@@ -232,9 +312,10 @@ def export_html(r,path,config=None):
         headers,rows=table_for_reading(headers,rows)
         return '<table><thead><tr>'+''.join('<th>'+escape(str(v))+'</th>' for v in headers)+'</tr></thead><tbody>'+''.join('<tr>'+''.join('<td>'+escape(str(v)).replace('\n','<br>')+'</td>' for v in row)+'</tr>' for row in rows)+'</tbody></table>'
     with open(path,'w',encoding='utf-8') as f:
-        f.write('<!doctype html><html lang="pt"><meta charset="utf-8"><title>FootingsEC7 — conjunto</title><style>body{font-family:Courier New,monospace;color:#20374c;max-width:1200px;margin:32px auto;padding:0 20px;font-size:13px;line-height:1.5}h1{font-size:23px}h2{font-size:17px;margin-top:24px}table{border-collapse:collapse;width:100%;margin-bottom:16px}th,td{padding:7px;border-bottom:1px solid #d6dfe7;text-align:left;overflow-wrap:anywhere}th{background:#e1e9ef;color:#19354b}details{margin:8px 0;border:1px solid #d6dfe7;padding:8px 10px;border-radius:4px}summary{cursor:pointer;font-weight:bold}nav a{display:inline-block;margin:3px;padding:5px 8px;border:1px solid #d6dfe7;color:#20374c;text-decoration:none}.plan svg{max-width:100%;height:auto}.plan{margin:10px 0}.table-wrap{overflow-x:auto}.summary{padding:12px 16px;border:1px solid #d6dfe7;margin:12px 0}.summary p{margin:4px 0}table{font-size:12px}tbody tr:nth-child(even){background:#f7f9fa}@media print{nav,.controls{display:none}body{margin:0;padding:0}.table-wrap{overflow:visible}table{font-size:9px}thead{display:table-header-group}tr{break-inside:avoid}}</style><h1>Conjunto de fundações — '+escape(display_name(r.name)[0])+'</h1>')
+        f.write('<!doctype html><html lang="pt"><meta charset="utf-8"><title>FootingsEC7 — conjunto</title><style>body{font-family:Courier New,Courier,monospace;color:#20374c;max-width:1200px;margin:32px auto;padding:0 20px;font-size:13px;line-height:1.5}h1{font-size:23px}h2{font-size:17px;margin-top:24px}table{border-collapse:collapse;width:100%;margin-bottom:16px}th,td{padding:7px;border-bottom:1px solid #d6dfe7;text-align:left;overflow-wrap:anywhere}th{background:#e1e9ef;color:#19354b}details{margin:8px 0;border:1px solid #d6dfe7;padding:8px 10px;border-radius:4px}summary{cursor:pointer;font-weight:bold}nav a{display:inline-block;margin:3px;padding:5px 8px;border:1px solid #d6dfe7;color:#20374c;text-decoration:none}.plan svg{max-width:100%;height:auto}.plan{margin:10px 0}.table-wrap{overflow-x:auto}.summary{padding:12px 16px;border:1px solid #d6dfe7;margin:12px 0}.summary p{margin:4px 0}table{font-size:12px}tbody tr:nth-child(even){background:#f7f9fa}@media print{nav,.controls{display:none}body{margin:0;padding:0}.table-wrap{overflow:visible}table{font-size:9px}thead{display:table-header-group}tr{break-inside:avoid}}</style><h1>Conjunto de fundações — '+escape(display_name(r.name)[0])+'</h1>')
         n=counts(r)
         f.write('<section class="summary"><h2>Síntese do cálculo</h2><p><strong>Estado global:</strong> '+escape(r.status)+'</p><p>'+str(n['accepted'])+' de '+str(n['total'])+' variantes numericamente aceites.</p><p>'+escape(LIMITATION)+'</p></section>')
+        if n['raw_solved']:f.write('<p>'+str(n['raw_solved'])+' variantes T3 resolvidas em bruto; dimensionamento bloqueado.</p>')
         f.write('<nav aria-label="Índice"><a href="#sintese">Síntese e envolventes</a><a href="#auditoria">Auditoria técnica</a><a href="#variantes">Variantes concomitantes</a></nav>'+plan_svg(config,r))
         f.write('<h2 id="sintese">Síntese e referências</h2>')
         for title,headers,rows in summary_tables(r,config):
@@ -250,7 +331,9 @@ def export_html(r,path,config=None):
                 f.write(table(['Sapata','N (kN)','Rsolo (kN)','Transferência (kN)','q máx (kPa)','w ref. (mm)','w máx. (mm)','Contacto (%)'],[[p.name,p.N_applied_kN,p.R_soil_kN,p.R_transfer_kN,p.q_max_kPa,p.settlement_mm,downward.get(p.name),p.contact_fraction*100] for p in c.pads]))
             if c.beam_actions:f.write(table(['Viga','Extremo','N (kN)','Vy (kN)','Vz (kN)','T (kNm)','My (kNm)','Mz (kNm)'],[[b.get('name'),end,*b.get('end_'+end,[])] for b in c.beam_actions for end in ('A','B')]))
             if any(b.get('span_sections') for b in c.beam_actions):f.write(table(['Viga','Secção','x (m)','g (kN/m)','N (kN)','Vy (kN)','Vz (kN)','T (kNm)','My (kNm)','Mz (kNm)'],[[b.get('name'),p['section'],p['x_m'],b['uniform_weight_kN_m'],*p['actions']] for b in c.beam_actions for p in b.get('span_sections',[])]))
-            if not c.pads and not c.beam_actions:f.write('<p>Sem resultados de contacto aceites. Consulte o diagnóstico.</p>')
+            if not c.pads and not c.beam_actions:
+                if r.mesh_audit.get('native_campaign'):f.write('<p>Resposta nativa arquivada; dimensionamento bloqueado. Consulte Campanha T3 — variantes.</p>')
+                else:f.write('<p>Sem resultados de contacto aceites. Consulte o diagnóstico.</p>')
             f.write('</details>')
         f.write('<p>Os resultados nodais, de casca, cortes e auditorias detalhadas estão nos arquivos de cálculo; consulte o âmbito da exportação.</p>'+footer_html(r)+"<script>let opened=[];addEventListener('beforeprint',()=>{opened=[...document.querySelectorAll('details')].filter(d=>!d.open);opened.forEach(d=>d.open=true)});addEventListener('afterprint',()=>opened.forEach(d=>d.open=false));</script></html>")
 
@@ -265,13 +348,14 @@ def export_pdf(r,path,config=None,*,profile="integral"):
     from reportlab.lib.pagesizes import A4
     from .reports import _register_pdf_courier_new
     fonts=_register_pdf_courier_new(); regular=fonts['regular']; bold=fonts['bold']; ink=colors.HexColor('#20374c')
-    body=ParagraphStyle('Body',fontName=regular,fontSize=9 if profile=="sintese" else 8,leading=13 if profile=="sintese" else 11,textColor=ink,wordWrap='CJK')
+    body=ParagraphStyle('Body',fontName=regular,fontSize=9 if profile=="sintese" else 8,leading=13.5 if profile=="sintese" else 12,textColor=ink,wordWrap='CJK')
     header=ParagraphStyle('Header',parent=body,fontName=bold,fontSize=8,leading=10,wordWrap='LTR')
     h1=ParagraphStyle('H1',fontName=bold,fontSize=14,leading=18,spaceAfter=12,textColor=ink)
     h2=ParagraphStyle('H2',fontName=bold,fontSize=12 if profile=='sintese' else 10,leading=15,spaceBefore=13,spaceAfter=7,textColor=ink,keepWithNext=True)
     def p(value,style=body):return Paragraph(escape(_fmt(value)).replace('\n','<br/>'),style)
     n=counts(r)
     story=[p(('Memória de cálculo' if profile=='integral' else 'Síntese técnica')+' — '+display_name(r.name)[0],h1),p('Estado global: '+r.status),p(f'{n["accepted"]} de {n["total"]} variantes numericamente aceites.'),p(LIMITATION),Spacer(1,8)]
+    if n['raw_solved']:story.append(p(f'{n["raw_solved"]} variantes T3 resolvidas em bruto; dimensionamento bloqueado.'))
     drawing=plan_drawing(config,r)
     if drawing is not None:story.append(drawing)
     story.append(p('O perfil síntese não substitui a memória integral e os dados XLSX.' if profile=='sintese' else 'Síntese executiva, seguida da auditoria integral.'))
@@ -299,8 +383,36 @@ def export_pdf(r,path,config=None,*,profile="integral"):
     SimpleDocTemplate(str(path),pagesize=A4,leftMargin=36,rightMargin=36,topMargin=36,bottomMargin=40,title='FootingsEC7 — '+r.name).build(story,onFirstPage=footer,onLaterPages=footer)
 
 
-def export_xlsx(r,path,config=None):
-    """Stream sheets without per-cell rescans. Overflow JSON split losslessly."""
+def _archive_report_index(result, records):
+    """Check the inventory of an explicitly linked private report.
+
+    File/payload hashes must be verified by the archive reader before calling
+    this exporter. This function checks the sheet's identity and completeness,
+    not the contents of files outside the workbook.
+    """
+    records=list(records)
+    expected=Counter((c.case,c.kind) for c in result.cases)
+    actual=Counter((r['case'],r['kind']) for r in records)
+    if expected!=actual or not expected or any(n!=1 for n in actual.values()) or any(not accepted(c) for c in result.cases):
+        raise ValueError('Inventário do relatório vinculado incompleto ou duplicado.')
+    for r in records:
+        src=r['source'];ident=src['original_identity']
+        if r['file']!=ident+'.json.gz' or (src['case'],src['kind'])!=(r['case'],r['kind']):
+            raise ValueError('Identidade do relatório vinculado divergente.')
+        for digest in (ident,src['original_sha256'],src['complement_sha256'],r['sha256'],r['payload_sha256']):
+            if not isinstance(digest,str) or len(digest)!=64 or any(c not in '0123456789abcdef' for c in digest):
+                raise ValueError('Hash do relatório vinculado inválido.')
+    return records
+
+
+def export_xlsx(r,path,config=None,*,archive_index=None):
+    """Stream sheets without per-cell rescans. Overflow JSON split losslessly.
+
+    Optional private linked archive mode: all ordinary resistant sheets remain;
+    raw MEF fields and the redundant JSON audit blobs stay in their verified
+    source archives. Never label this workbook as containing raw fields.
+    """
+    archive=_archive_report_index(r,archive_index) if archive_index is not None else None
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
     from openpyxl.styles import Font, PatternFill, Alignment
@@ -342,20 +454,85 @@ def export_xlsx(r,path,config=None):
         if len(headers)>1:ws.auto_filter.ref=f'A1:{get_column_letter(len(headers))}{rownum}'
     from .report_language import label, value
     n=counts(r)
-    sheet('Resumo',['Parâmetro','Valor'],chain([['Conjunto',r.name],['Estado',r.status],['Data do cálculo',r.calculated_at],['Método',r.method],['Limitação',LIMITATION]],((label(k),v) for k,v in n.items()),[['Aviso',w] for w in r.warnings]))
-    from .report_network_presentation import REFERENCE_ROWS,REFERENCE_NOTE,coverage_rows,reinforcement_rows,REBAR_HEADERS,REBAR_NOTE
+    sheet('Resumo',['Parâmetro','Valor'],chain([['Conjunto',r.name],['Estado',r.status],['Data do cálculo',r.calculated_at],['Método',r.method],['Limitação',LIMITATION]],((label(k),v) for k,v in n.items() if k!='raw_solved' or v or r.mesh_audit.get('continuous_pressure_evidence')),[['Aviso',w] for w in r.warnings]))
+    if archive is not None:
+        sheet('Ambito_arquivo',['Parâmetro','Valor'],[
+            ['Âmbito','Memória resistente com arquivos privados vinculados; não contém os campos MEF brutos completos.'],
+            ['Campos MEF','Contacto integral, cargas, cascas, secções e auditorias brutas nos arquivos originais/complementares.'],
+            ['Contactos nesta memória','Só o ponto de deslocamento descendente máximo por placa e variante; não usar para integração de reações.'],
+            ['Auditorias resistentes','Tabelas resistentes nativas; registos completos de auditoria por variante no arquivo resistente vinculado.'],
+            ['Verificação','A correspondência por variante é validada pelo exportador; integridade dos arquivos validada pelo leitor privado.'],
+            ['Estado','Não é aprovação regulamentar nem armadura adotada.']])
+        sheet('Arquivos_privados',['Caso','Tipo','Identidade MEF original','SHA-256 original','SHA-256 complemento','Arquivo resistente','SHA-256 arquivo resistente','SHA-256 payload resistente'],
+              ([v['case'],v['kind'],v['source']['original_identity'],v['source']['original_sha256'],v['source']['complement_sha256'],v['file'],v['sha256'],v['payload_sha256']] for v in archive))
+    from .report_network_presentation import REFERENCE_ROWS,REFERENCE_NOTE,coverage_rows,coverage_headers,reinforcement_rows,REBAR_HEADERS,REBAR_NOTE
     sheet('Referencias',['Âmbito','Documento','Cláusula','Parâmetros / verificação'],chain(REFERENCE_ROWS,[['Nota',REFERENCE_NOTE,'','']]))
     sheet('Armaduras_propostas',REBAR_HEADERS,reinforcement_rows(r,config))
     sheet('Armaduras_nota',['Observação'],[[REBAR_NOTE]])
-    sheet('Cobertura_visivel',['Tipo','Total','Aceites numericamente','Rejeitadas','Bloqueadas','Sem resposta'],coverage_rows(r))
+    sheet('Cobertura_visivel',coverage_headers(r),coverage_rows(r))
+    from .variant_coverage import INVENTORY_HEADERS,result_inventory
+    sheet('Inventario_variantes',INVENTORY_HEADERS,result_inventory(r)['rows'])
+    if r.mesh_audit.get('continuous_pressure_evidence'):
+        from .continuous_pressure_evidence import HEADERS as PRESSURE_HEADERS,evidence_rows
+        sheet('Pressao_T3_auditoria',PRESSURE_HEADERS,evidence_rows(r))
+    if r.mesh_audit.get('continuous_joint_evidence'):
+        from .continuous_joint_evidence import HEADERS as JOINT_HEADERS,evidence_rows
+        sheet('Ligacoes_T3_auditoria',JOINT_HEADERS,evidence_rows(r))
+        if r.mesh_audit['continuous_joint_evidence'].get('conforming_expected'):
+            from .continuous_joint_evidence import CONFORMING_HEADERS,conforming_rows
+            sheet('Cortes_T3_conformes',CONFORMING_HEADERS,conforming_rows(r))
+            from .continuous_stm_reference import HEADERS as STM_HEADERS,PORT_HEADERS as STM_PORT_HEADERS,LOAD_HEADERS as STM_LOAD_HEADERS,summary_rows as stm_rows,port_rows as stm_ports,load_rows as stm_loads
+            sheet('T3_STM_referencia',STM_HEADERS,stm_rows(r))
+            sheet('T3_STM_terminais',STM_PORT_HEADERS,stm_ports(r))
+            sheet('T3_STM_acoes_exteriores',STM_LOAD_HEADERS,stm_loads(r))
+    if r.mesh_audit.get('continuous_biaxial_trials'):
+        from .continuous_biaxial_evidence import HEADERS as BIA_XLS_HEADERS,CASE_HEADERS as BIA_CASE_HEADERS,summary_rows,case_rows
+        sheet('T3_NMM_triagem',BIA_XLS_HEADERS,summary_rows(r))
+        sheet('T3_NMM_casos',BIA_CASE_HEADERS,case_rows(r))
+    if r.mesh_audit.get('continuous_interaction_trials'):
+        from .continuous_interaction_evidence import HEADERS as INT_HEADERS,CASE_HEADERS as INT_CASE_HEADERS,summary_rows,case_rows
+        sheet('T3_NMVT_triagem',INT_HEADERS,summary_rows(r))
+        sheet('T3_NMVT_casos',INT_CASE_HEADERS,case_rows(r))
+    if r.mesh_audit.get('continuous_bond_trials'):
+        from .continuous_bond_evidence import HEADERS as BOND_HEADERS,BAR_HEADERS,GAP_HEADERS,summary_rows,bar_rows,gap_rows
+        sheet('T3_Amarracao',BOND_HEADERS,summary_rows(r))
+        sheet('T3_Amarracao_varoes',BAR_HEADERS,bar_rows(r))
+        sheet('T3_Interferencias',GAP_HEADERS,gap_rows(r))
+    if r.mesh_audit.get('action_reference'):
+        from .action_reference import REFERENCE_HEADERS,reference_rows
+        sheet('Alturas_acoes',REFERENCE_HEADERS,reference_rows(r))
+    if r.mesh_audit.get('review_overview'):
+        from .review_overview import HEADERS as REVIEW_HEADERS
+        a=r.mesh_audit['review_overview']
+        sheet('Prioridades_dados',['Área','Estado','Ação necessária'],a['inputs'])
+        sheet('Prioridades_calculo',REVIEW_HEADERS,a['checks'])
+        sheet('Prioridades_nota',['Observação'],[[a['scope']]])
+    from .review_overview import CANDIDATE_HEADERS,candidate_search_rows
+    search=list(candidate_search_rows(r))
+    if search:sheet('Pesquisa_armaduras',CANDIDATE_HEADERS,search)
+    if r.mesh_audit.get('plate_field_coverage'):
+        from .plate_field_coverage import HEADERS as PLATE_FIELD_HEADERS,report_rows
+        sheet('Campos_placas_fisicas',PLATE_FIELD_HEADERS,report_rows(r))
+    if r.mesh_audit.get('concrete_overlap'):
+        from .model_overlap import overlap_summary,overlap_rows,OVERLAP_HEADERS
+        a=r.mesh_audit['concrete_overlap']
+        sheet('Sobreposicao_resumo',['Parâmetro','Valor'],overlap_summary(a))
+        sheet('Sobreposicao_vigas',OVERLAP_HEADERS,overlap_rows(a))
+    if r.mesh_audit.get('overlap_energy'):
+        audit=r.mesh_audit['overlap_energy'];fields=('case','kind','status','nominal_energy_kNm','overlap_energy_kNm','overlap_fraction','reason')
+        sheet('Energia_sobreposicao',list(fields),([v.get(k) for k in fields] for v in audit['cases']))
+        sheet('Energia_ambito',['Observação'],[[audit['scope']]])
     if r.mesh_audit:
         a=r.mesh_audit
-        sheet('Malha_efetiva',['Parâmetro','Valor'],[[k,v] for k,v in a.items() if k not in ('attempts','strip_conformity_plan','candidate_cage','cage_search')])
+        sheet('Malha_efetiva',['Parâmetro','Valor'],[[k,v] for k,v in a.items() if k not in ('attempts','strip_conformity_plan','candidate_cage','cage_search','physical_cut_manifest','normal_patch_audit','concrete_overlap','review_overview','overlap_energy','action_reference','individual_design')])
         sheet('Malha_tentativas',['nx','ny','Estado','Nós','Elementos','Diagnóstico'],
               ([v.get(k) for k in ('nx','ny','status','nodes','elements','reason')] for v in a.get('attempts',[])))
     if r.mesh_audit.get('strip_conformity_plan'):
         fields=('member','physical_element','id','status','reason','target_area_m2')
         sheet('Malha_faixas',list(fields),([v.get(k) for k in fields] for v in r.mesh_audit['strip_conformity_plan']))
+    if r.mesh_audit.get('normal_patch_audit'):
+        from .local_mesh_evidence import PATCH_HEADERS,patch_rows
+        sheet('Refinamento_normal',list(PATCH_HEADERS),patch_rows(r))
     if config:
         sheet('Configuracao',['Campo','Valor'],config.items())
     pads,beams=envelopes(r)
@@ -374,6 +551,9 @@ def export_xlsx(r,path,config=None):
         rows_dict('EC2_interacao_vigas',lambda:({'caso':c.case,**v} for c in r.cases for v in c.horizontal_audit.get('beam_interaction_reserve',[])),('caso','element','section','status'))
     if any(c.horizontal_audit.get('ec2_candidate_checks') for c in r.cases):
         rows_dict('EC2_comparacoes',lambda:({'caso':c.case,**v} for c in r.cases for v in c.horizontal_audit.get('ec2_candidate_checks',[])),('caso','element','check','status'))
+    from .punching_beta import BETA_AUDIT_HEADERS,beta_audit_rows
+    beta_rows=list(beta_audit_rows(r))
+    if beta_rows:sheet('Puncoamento_beta',BETA_AUDIT_HEADERS,beta_rows)
     if any(c.horizontal_audit.get('punching_details') for c in r.cases):
         rows_dict('Puncoamento_perimetros',lambda:({'caso':c.case,'elemento':v['element'],'no':v['node'],'d_mm':v['d_mm'],'rho':v['rho'],'bordo':v['edge'],'interferencia':v['interference'],**p} for c in r.cases for v in c.horizontal_audit.get('punching_details',[]) for p in v['perimeters']),('caso','elemento','no','a_m'))
     if any(c.horizontal_audit.get('ec7_sliding_screen',{}).get('combined_interaction') for c in r.cases):
@@ -396,9 +576,18 @@ def export_xlsx(r,path,config=None):
                     for j,(x,y) in enumerate(ring['coordinates_local_m'],1):
                         yield dict(element=v['element'],node=v['node'],fiada=i,ramo=j,x_m=ox+c*x-s*y,y_m=oy+s*x+c*y)
         rows_dict('Puncoamento_ramos',punching_legs,('element','node','fiada','ramo','x_m','y_m'))
-    if any(c.horizontal_audit.get('physical_plate_cuts') for c in r.cases):
+    if any(c.horizontal_audit.get('residual_shear_checks') for c in r.cases):
+        rows_dict('Corte_residual_EC2',lambda:(v for c in r.cases for v in c.horizontal_audit.get('residual_shear_checks',[])),('case','element','physical_element','support_node','station','VEd_kN','VRdc_min_reference_kN','comparison_ratio','comparison','scope_status','status','reason'))
+    if 'physical_cut_manifest' in r.mesh_audit:
+        from .cut_evidence import export_coverage
+        rows_dict('Cobertura_cortes_fisicos',lambda:export_coverage(r),('caso','tipo','estado_caso','previstos','registados','estacoes_por_definir','diagnostico','quantidade'))
+        rows_dict('Cortes_definicao_pendente',lambda:iter(r.mesh_audit['physical_cut_manifest'].get('unresolved',[])),('member','physical_element','cut_reason_title','cut_next_action'))
+    if r.mesh_audit.get('physical_cut_manifest',{}).get('stations') or any(c.horizontal_audit.get('physical_plate_cuts') for c in r.cases):
         from .physical_plate_cuts import export_rows
         rows_dict('Cortes_integrais_placa',lambda:export_rows(r),('caso','elemento','placa_fisica','corte','estado'))
+        from .physical_plate_cuts import export_discrete_partition_rows
+        if any(v.get('element_partition_6d') for c in r.cases for v in c.horizontal_audit.get('physical_plate_cuts',[])):
+            rows_dict('Cortes_discretos_NMV',lambda:export_discrete_partition_rows(r),('caso','elemento','placa_fisica','corte','estado'))
     if any(c.horizontal_audit.get('discrete_strip_patches') for c in r.cases):
         from .discrete_strip_patch import export_rows as patch_rows
         rows_dict('Volumes_discretos',lambda:patch_rows(r),('caso','member','physical_element','id','status'))
@@ -439,6 +628,50 @@ def export_xlsx(r,path,config=None):
         rows_dict('Gaiola_alternativa_conflitos',lambda:iter(search.get('best',{}).get('clashes',[])+search.get('best',{}).get('uncertain',[])),('bar_A','bar_B','reason'))
     if r.mesh_audit.get('independent_bend_envelope'):
         rows_dict('Consolas_dobra_comum',lambda:iter(r.mesh_audit['independent_bend_envelope']),('element','axis','side','complete'))
+    from .native_review import report_tables as native_review_tables
+    for i,(_,headers,rows) in enumerate(native_review_tables(r),1):
+        sheet(f'T3_revisao_{i}',headers,rows)
+    from .peak_mechanics import tables as peak_tables
+    for (title,headers,rows),sheetname in zip(peak_tables(r),('Picos_localizacao','Picos_transferencia','Picos_cortes','Picos_equilibrio','Picos_limites')):
+        sheet(sheetname,headers,rows)
+    from .simple_joint_scope import HEADERS as SIMPLE_JOINT_HEADERS,rows as simple_joint_rows
+    if r.mesh_audit.get('simple_joint_scope'):sheet('Amarracao_reta_ambito',SIMPLE_JOINT_HEADERS,list(simple_joint_rows(r)))
+    from .peak_joint_evidence import tables as joint_tables
+    for (title,headers,rows),sheetname in zip(joint_tables(r),('Ligacoes_balanco','Ligacoes_entradas','Ligacoes_amarracao','Ligacoes_dobras','Ligacoes_interferencias','Ligacoes_ambito','Ligacoes_pesquisa_dobras','Ligacoes_hipotese_dobras')):
+        sheet(sheetname,headers,rows)
+    if r.mesh_audit.get('individual_design'):
+        from .individual_reports import tables as individual_tables
+        extra_sheets={
+            'Zonas comuns — alternativas de gaiola, não adotadas':'Comuns_gaiolas',
+            'Zonas comuns — continuidade de grelhas por demonstrar':'Comuns_continuidade',
+            'Zonas comuns — comparações RAW e N–M amostral':'Comuns_comparacoes',
+            'Zonas comuns — auditoria indisponível':'Comuns_indisponivel',
+            'Placas nominais — síntese N–M amostral e ELS RAW':'Placas_NM_sintese',
+            'Placas nominais — N–M amostral por variante':'Placas_NM_amostral',
+            'Placas nominais — auditoria N–M indisponível':'Placas_NM_indisponivel',
+            'Placas — síntese N–M integral e ELS direto':'Placas_NM_ELS_integral',
+            'Placas — N–M direto ELU, todos os pontos':'Placas_NM_ELU_campo',
+            'Placas — ELS direto N–M, todos os pontos':'Placas_ELS_campo',
+            'Placas — cobertura N–M e ELS direto':'Placas_NM_ELS_cobertura',
+            'Placas — interação concomitante N–M 6D':'Placas_NM_6D_campo',
+            'Placas — cobertura interação 6D':'Placas_NM_6D_cobertura',
+            'Placas — auditoria integral N–M/ELS indisponível':'Placas_NM_ELS_indisponivel',
+            'Placas — interação concomitante N–M–V 8D':'Placas_NMV_8D_campo',
+            'Placas — cobertura interação 8D':'Placas_NMV_8D_cobertura',
+            'Pormenorização — trajetórias de base':'Porm_base',
+            'Pormenorização — ordem alternativa das camadas':'Porm_ordem_camadas',
+            'Pormenorização — reforços':'Porm_reforcos',
+            'Pormenorização — interferências':'Porm_interferencias',
+            'Pormenorização — interfaces':'Porm_interfaces',
+            'Pormenorização — extremos de vigas':'Porm_vigas',
+            'Pormenorização — amarração física de vigas':'Porm_amarracao_vigas',
+            'Pormenorização — conflitos de amarração':'Porm_conflitos_amarracao',
+            'Pormenorização — amarração nos cortes':'Porm_cortes',
+            'Pormenorização — indisponível':'Porm_indisponivel',
+        }
+        base_sheets=('Placas_individuais','Reforcos_RAW','Zonas_comuns','Cobertura_individual','Vigas_quatro_faces','P99_por_caso','Zonas_comuns_RAW')
+        for i,(title,headers,rows) in enumerate(individual_tables(r)):
+            sheet(base_sheets[i] if i<len(base_sheets) else extra_sheets[title],headers,rows)
     rows_dict('Candidatos_EC2',lambda:({k:x for k,x in v.items() if k not in ('rings','perimeter_checks','anchorage_checks')} for v in r.design_screen),('element','section','status'))
     sheet('Combinacoes',HEADERS,([row[k] for k in HEADERS] for row in case_summary_rows(r)))
     sheet('Totais',['Caso','Tipo','Estado','N aplicado (kN)','R solo (kN)','Residual N (kN)','Residual Mx (kNm)','Residual My (kNm)','Iterações'],([c.case,c.kind,c.status,c.total_down_kN,c.total_up_kN,c.residual_N_kN,c.residual_Mx_kNm,c.residual_My_kNm,c.iterations] for c in r.cases))
@@ -462,10 +695,28 @@ def export_xlsx(r,path,config=None):
                     yield dict(caso=c.case,tipo=c.kind,name=b['name'],x_m=section['x_m'],section=section['section'],uniform_weight_kN_m=b['uniform_weight_kN_m'],**dict(zip(('N_kN','Vy_kN','Vz_kN','T_kNm','My_kNm','Mz_kNm'),section['actions'])))
     rows_dict('Vigas_seccoes',span_rows,('caso','tipo','name','x_m','section'))
     for field,title in [('pads','Sapatas'),('contact_points','Contacto'),('applied_loads','Cargas'),('plate_elements','Placas'),('plate_sections','Seccoes'),('rib_profiles','Nervuras'),('rib_plate_pairs','Placa_nervura'),('subdomain_balance','Subdominios'),('conforming_cuts','Cortes_conformes'),('physical_section_audit','Seccoes_fisicas'),('local_control_volumes','Volumes_locais')]:
+        if archive is not None and field in ('applied_loads','plate_elements','plate_sections'):
+            continue
+        if archive is not None and field=='contact_points':
+            def governing_contacts():
+                for c in r.cases:
+                    maxima={}
+                    from .network_summary import maximum_downward_by_pad
+                    valid=maximum_downward_by_pad(c)
+                    for i,v in enumerate(c.contact_points,1):
+                        n=v.get('pad')
+                        if n not in valid:continue
+                        if n not in maxima or float(v['displacement_Z_mm'])<float(maxima[n][1]['displacement_Z_mm']):maxima[n]=(i,v)
+                    for i,v in maxima.values():yield {'caso':c.case,'tipo':c.kind,'estado_caso':c.status,'indice':i,**v}
+            rows_dict('Contacto_governante',governing_contacts,('caso','tipo','estado_caso','indice'))
+            continue
         if config and config.get('report_condensed'):
             title={'Contacto':'Contacto_governante','Placas':'Placas_governantes'}.get(title,title)
         rows_dict(title,lambda field=field:items(field),('caso','tipo','estado_caso','indice'))
-    sheet('Auditorias',['Caso','Tipo','Estado','Auditoria','Valor'],([c.case,c.kind,c.status,k,getattr(c,k)] for c in r.cases for k in ('horizontal_audit','nodal_equilibrium','plate_warning') if getattr(c,k)))
+    if archive is None:
+        sheet('Auditorias',['Caso','Tipo','Estado','Auditoria','Valor'],([c.case,c.kind,c.status,k,getattr(c,k)] for c in r.cases for k in ('horizontal_audit','nodal_equilibrium','plate_warning') if getattr(c,k)))
+    else:
+        sheet('Auditorias',['Caso','Tipo','Estado','Auditoria','Arquivo'],([v['case'],v['kind'],'VERIFICAR','Registos resistentes completos — verificar SHA-256',v['file']] for v in archive))
     if r.union_audit:sheet('Uniao_placas',['Registo'],([row] for row in r.union_audit))
     if overflow:sheet('Conteudo_longo',['Referência','Parte','Texto'],([key,i//30000+1,v[i:i+30000]] for key,v in overflow for i in range(0,len(v),30000)))
     dest=Path(path).resolve()

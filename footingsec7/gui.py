@@ -150,7 +150,7 @@ class FootingsEC7GUI:
         self._plan_pan = (0.0,0.0)
         self._configure_style()
         self._build()
-        self.load_project_to_gui(ProjectData(layers=[]))
+        self.load_project_to_gui(ProjectData(layers=[],action_reference_policy="footing_top",independent_mef_settings={"enabled":True}))
 
     def _set_application_icon(self) -> None:
         """Usa o ícone do pacote, mantendo arranque se os recursos não estiverem."""
@@ -236,6 +236,11 @@ class FootingsEC7GUI:
                 ("Guardar", self.save_project, "Ctrl+S"), ("Guardar como…", self.save_project_as, "Ctrl+Shift+S"),
                 ("Guardar revisão…", self.save_named_revision, ""), ("Histórico de revisões", self.show_project_history, "")):
             project_menu.add_command(label=label, command=command, accelerator=shortcut)
+        project_menu.add_separator()
+        def open_r03c():
+            from .r03c_gui import open_study_window
+            open_study_window(self.root,self.project_path)
+        project_menu.add_command(label='Estudo integrado R03C...',command=open_r03c)
         project_button.configure(menu=project_menu)
         project_button.pack(side="right", padx=5)
         self.status_var = tk.StringVar(value="Pronto")
@@ -318,7 +323,11 @@ class FootingsEC7GUI:
         self.calculation_menu=ttk.Menubutton(toolbar1,text="Outros cálculos")
         calc_menu=tk.Menu(self.calculation_menu,tearoff=False)
         calc_menu.add_command(label="Selecionar várias fundações…",command=lambda:self.calculate_whole_project_gui(selected_only=True))
-        calc_menu.add_command(label="Lote de nós isolados…",command=self.run_node_batch)
+        calc_menu.add_command(label="Lote de nós isolados (referência)…",command=self.run_node_batch)
+        self._reuse_mef=tk.BooleanVar(value=True)
+        self._parallel_mef=tk.BooleanVar(value=False)
+        calc_menu.add_checkbutton(label="Reutilizar resultados atuais e respostas MEF nesta sessão",variable=self._reuse_mef)
+        calc_menu.add_checkbutton(label="Cálculo paralelo (2 processos; experimental)",variable=self._parallel_mef)
         self.calculation_menu.configure(menu=calc_menu);self.calculation_menu.pack(side="left",padx=2)
         self.auto_button=ttk.Button(toolbar1,text="Dimensionar · isolada",command=self.auto_size)
         self.auto_button.pack(side="left",padx=2)
@@ -482,10 +491,10 @@ class FootingsEC7GUI:
 
     def _build_project_results_view(self):
         self.project_results_frame=ttk.Frame(self.results_mode_tabs,padding=10)
-        self.results_mode_tabs.add(self.project_results_frame,text='Projeto completo')
+        self.results_mode_tabs.add(self.project_results_frame,text='Elementos calculados')
         f=self.project_results_frame
         self._project_result_title=ttk.Label(f,text='Resultados do projeto',style='Title.TLabel');self._project_result_title.pack(anchor='w')
-        self.project_results_status=tk.StringVar(value='Sem cálculo integral nesta sessão.')
+        self.project_results_status=tk.StringVar(value='Sem resultados nesta sessão.')
         self._project_result_status_label=ttk.Label(f,textvariable=self.project_results_status,wraplength=1050,style='Sub.TLabel');self._project_result_status_label.pack(anchor='w',pady=(2,4))
         self.project_kpis=tk.StringVar();self.project_visible_count=tk.StringVar()
         ttk.Label(f,textvariable=self.project_kpis,style='Section.TLabel').pack(anchor='w',pady=(0,5))
@@ -498,12 +507,15 @@ class FootingsEC7GUI:
         ttk.Button(filters,text='Limpar',command=self._reset_project_filters).pack(side='left',padx=3)
         ttk.Label(filters,textvariable=self.project_visible_count,style='Sub.TLabel').pack(side='right')
         actions=ttk.Frame(f);actions.pack(fill='x',pady=5)
-        ttk.Button(actions,text='Abrir detalhe',command=self._show_whole_selection).pack(side='left')
+        ttk.Button(actions,text='Detalhe do elemento',command=self._show_whole_selection).pack(side='left')
+        ttk.Button(actions,text='Detalhe do conjunto',command=lambda:self._show_whole_selection(whole=True)).pack(side='left',padx=4)
         ttk.Button(actions,text='Auditar malha',command=self._audit_whole_selection).pack(side='left',padx=4)
-        export=ttk.Menubutton(actions,text='Exportar seleção…');menu=tk.Menu(export,tearoff=False)
-        for fmt in ('xlsx','pdf','html'):menu.add_command(label=fmt.upper(),command=lambda fmt=fmt:self._export_whole_selection(fmt))
+        export=ttk.Menubutton(actions,text='Exportar relatório…');menu=tk.Menu(export,tearoff=False)
+        for fmt in ('xlsx','pdf','html'):menu.add_command(label='Elemento — '+fmt.upper(),command=lambda fmt=fmt:self._export_whole_selection(fmt))
+        menu.add_separator()
+        for fmt in ('pdf','xlsx','html'):menu.add_command(label='Conjunto — '+fmt.upper(),command=lambda fmt=fmt:self._export_whole_selection(fmt,whole=True))
         export.configure(menu=menu);export.pack(side='left',padx=4)
-        ttk.Label(f,text='Envolventes parciais · Uniões físicas sem duplicação · Pendências não equivalem a aprovação.',style='Sub.TLabel',wraplength=690).pack(anchor='w',pady=(0,3))
+        ttk.Label(f,text='Envolventes parciais · Confirmar cobertura e sobreposições viga–sapata · Pendências não equivalem a aprovação.',style='Sub.TLabel',wraplength=690).pack(anchor='w',pady=(0,3))
         wrap=ttk.Frame(f);wrap.pack(fill='both',expand=True)
         cols=('name','type','state','q','w','M','V','T','detail')
         self.project_results_tree=ttk.Treeview(wrap,columns=cols,show='headings',selectmode='browse')
@@ -521,9 +533,9 @@ class FootingsEC7GUI:
         self.project_state_filter.trace_add("write",lambda *_:self._render_project_result_rows())
         self._render_project_result_rows()
 
-    def _confirm_project_continuities(self,registry,coords):
+    def _confirm_project_continuities(self,registry,coords,*,scope=None):
         from .project_calculation import continuity_candidates,add_confirmed_continuity
-        candidates,warnings=continuity_candidates(registry,coords)
+        candidates,warnings=continuity_candidates(registry,coords,scope=scope)
         if warnings and not messagebox.askyesno('Deteção geométrica','Não foi possível verificar os contornos de:\n'+'\n'.join(warnings)+'\n\nProsseguir sem inferir ligações para estes elementos?',parent=self.root):return None
         if not candidates:return registry
         # All choices unchecked; close/cancel never modifies the project.
@@ -569,7 +581,7 @@ class FootingsEC7GUI:
         return result[0] if result else None
 
     def calculate_whole_project_gui(self,selected_only=False,*,selected_names=None):
-        from .project_calculation import plan_project,physical_entries,synchronize_all,calculate_jobs
+        from .project_calculation import plan_project,physical_entries,synchronize_all,calculate_jobs,selection_scope
         if self._network_calculation_busy or self._network_mesh_busy or self._extended_busy or any(t is not None and t.is_alive() for t in (self._project_export_worker,self._auto_worker,getattr(self,'_batch_worker',None))):
             messagebox.showwarning(APP_NAME,'Existe outro cálculo ou exportação em curso.');return
         try:
@@ -585,10 +597,11 @@ class FootingsEC7GUI:
                 ttk.Button(win,text='Confirmar seleção',command=confirm).pack(pady=5);win.grab_set();self.root.wait_window(win)
                 if not chosen:return
                 selected=chosen
-            registry,changed,errors=synchronize_all(project.foundation_registry,project.node_coordinates)
+            scope=selection_scope(project.foundation_registry,selected)
+            registry,changed,errors=synchronize_all(project.foundation_registry,project.node_coordinates,selected=selected)
             if changed and not messagebox.askyesno('Atualizar implantação','Sincronizar as ligações:\n'+'\n'.join(changed)+'\n\nSem modificar as sapatas nem ações?',parent=self.root):return
             if errors and not messagebox.askyesno('Ligações por rever','Os conjuntos afetados poderão ficar bloqueados:\n'+'\n'.join(errors)+'\n\nProsseguir com os restantes?',parent=self.root):return
-            registry=self._confirm_project_continuities(registry,project.node_coordinates)
+            registry=self._confirm_project_continuities(registry,project.node_coordinates,scope=scope if selected is not None else None)
             if registry is None:return
             project.foundation_registry=registry
             jobs=plan_project(project,selected)
@@ -598,33 +611,65 @@ class FootingsEC7GUI:
             if pending and not messagebox.askyesno('Pilares por confirmar',
                 'Existem nós candidatos ainda não associados às fundações:\n'+'\n'.join(n+': '+', '.join(ids) for n,ids in pending.items())+
                 '\n\nEstas reações NÃO serão incluídas. Confirme os pilares na planta, ou prossiga apenas para diagnóstico preliminar. Continuar?',parent=self.root):return
+            from .session_results import prune_results,split_current_jobs
+            global_change=getattr(self,'_confirmed_materials',asdict(project.materials))!=asdict(project.materials)
+            jobs,reused=split_current_jobs(project,jobs,self._whole_results,reuse=self._reuse_mef.get() and not global_change)
+            if not jobs:
+                self.foundation_registry=project.foundation_registry
+                self._whole_results=prune_results(project,self._whole_results,global_change=global_change)
+                self._whole_results.update(reused)
+                self._refresh_project_result_rows();self._refresh_foundation_registry();self._schedule_site_plan()
+                self._navigate('results');self.results_mode_tabs.select(self.project_results_frame)
+                if selected is not None:
+                    row=next((i for i in self.project_results_tree.get_children() if str(self.project_results_tree.item(i,'values')[0]) in selected),None)
+                    if row is not None:self.project_results_tree.selection_set(row);self.project_results_tree.see(row)
+                message=f'{len(reused)} modelo(s) atual(is) reutilizado(s) nesta sessão; nenhum novo cálculo. Estados e cobertura mantidos.'
+                self.project_results_status.set(message);self.status_var.set(message)
+                return
             count=sum(len(j['members']) for j in jobs)
-            if not messagebox.askyesno('Calcular fundações',f'{count} fundações em {len(jobs)} modelos físicos.\nO cálculo utiliza as geometrias guardadas no cadastro, sem redimensionar. Confirme que guardou as alterações da geometria.\n\nContinuar?',parent=self.root):return
+            if selected is None or count>len(set(selected)):
+                names_text=', '.join(n for j in jobs for n in j['members']) if selected is not None else ''
+                from .review_overview import input_review
+                missing=[row[0] for row in input_review(project.soil,project.reaction_table) if row[1]=='PENDENTE']
+                preflight=('\nDados/validação por confirmar: '+ '; '.join(missing)+'.\nO cálculo numérico não encerra estas verificações.\n') if missing else ''
+                if not messagebox.askyesno('Calcular fundações',f'{count} fundações em {len(jobs)} modelos físicos.\n'+(names_text+'\n' if names_text else '')+(f'{len(reused)} modelos atuais reutilizados.\n' if reused else '')+preflight+'Geometrias guardadas, sem redimensionamento. Continuar?',parent=self.root):return
             self.foundation_registry=project.foundation_registry
             for j in jobs:
                 # Mark old states invalid for all affected jobs, even on failure/cancel.
                 for e in self.foundation_registry:
                     if e['name'] in j['members'] or (e['kind']=='network' and set(member_names(e))&set(j['members'])):e.pop('calculation',None)
-            from .session_results import prune_results
-            global_change=getattr(self,'_confirmed_materials',asdict(project.materials))!=asdict(project.materials)
             self._whole_results=prune_results(project,self._whole_results,affected={n for j in jobs for n in j['members']},global_change=global_change)
+            self._whole_results.update(reused)
             self._confirmed_materials=asdict(project.materials)
             self.foundation_registry=project.foundation_registry
             self._refresh_project_result_rows()
             self.result=None;self.extended_result=None;self.network_result=None;self.batch_result=None
             self._network_calculation_snapshot=None;self._extended_inputs_snapshot=None
             self._network_calculation_busy=True;self._set_calculation_buttons_state('disabled');self._whole_queue=queue.Queue();self._whole_cancel=threading.Event()
-            win=tk.Toplevel(self.root);self._whole_progress=win;win.title('Cálculo integral');win.transient(self.root);win.resizable(False,False)
+            win=tk.Toplevel(self.root);self._whole_progress=win;win.title('Cálculo da seleção' if selected is not None else 'Cálculo do projeto');win.transient(self.root);win.resizable(False,False)
             frame=ttk.Frame(win,padding=18);frame.pack(fill='both',expand=True)
             self._whole_progress_label=tk.StringVar(value='A preparar modelos…');ttk.Label(frame,textvariable=self._whole_progress_label,wraplength=460).pack(anchor='w')
             monitor=self._build_calculation_monitor(frame,self._whole_cancel)
             self._whole_monitor=monitor
             self._whole_progress_bar=monitor['bar']
             win.protocol('WM_DELETE_WINDOW',monitor['request_cancel']);win.grab_set()
+            response_dir=None
+            if self._reuse_mef.get():
+                try:
+                    from tempfile import TemporaryDirectory
+                    if getattr(self,'_response_cache',None) is None:self._response_cache=TemporaryDirectory(prefix='FootingsEC7_MEF_')
+                    response_dir=self._response_cache.name
+                except OSError:pass # cache opcional: a análise real continua
+            parallel=self._parallel_mef.get() and len(jobs)>1
+            case_workers=2 if self._parallel_mef.get() and len(jobs)==1 else 1
             def worker():
                 try:
-                    for j in calculate_jobs(project,jobs,lambda i,n,name:self._whole_queue.put(('progress',(i,n,name))),self._whole_cancel,
-                            stage_progress=lambda *v:self._whole_queue.put(('stage',v))):self._whole_queue.put(('result',j))
+                    run=calculate_jobs
+                    if parallel:
+                        from .project_parallel import parallel_jobs
+                        run=parallel_jobs
+                    for j in run(project,jobs,lambda i,n,name:self._whole_queue.put(('progress',(i,n,name))),self._whole_cancel,
+                            stage_progress=lambda *v:self._whole_queue.put(('stage',v)),response_checkpoint_dir=response_dir,**({'case_workers':case_workers} if not parallel else {})):self._whole_queue.put(('result',j))
                 except Exception as exc:self._whole_queue.put(('error',str(exc)))
                 finally:self._whole_queue.put(('done',None))
             self._whole_thread=threading.Thread(target=worker,daemon=True,name='FootingsEC7-whole-project');self._whole_thread.start();self.root.after(120,self._poll_whole_project)
@@ -709,21 +754,32 @@ class FootingsEC7GUI:
         elif connected_sources(self.foundation_registry,entry):raise CalculationError('A fundação passou a pertencer a um conjunto; recalcule.')
         return j,entry
 
-    def _show_whole_selection(self):
+    def _show_whole_selection(self,*,whole=False):
         try:
             j,e=self._whole_selected_job();r=j['result']
             if e['kind']=='network':
-                self.network_result=r;self._network_calculation_snapshot=(e['name'],j['signature'],False);self._show_network_result(r);self._set_unified_results(r,'network');self.results_mode_tabs.select(self.network_result_frame)
+                if whole:
+                    self.network_result=r;self._network_calculation_snapshot=(e['name'],j['signature'],False);self._show_network_result(r);self._set_unified_results(r,'network');self.results_mode_tabs.select(self.network_result_frame)
+                else:
+                    name=str(self.project_results_tree.item(self.project_results_tree.selection()[0],'values')[0])
+                    from .element_report import tables
+                    from .element_detail_ui import ElementDetailWindow
+                    from .report_network_presentation import report_config
+                    cfg=report_config(e['network'],self.project_from_gui())
+                    ElementDetailWindow(self.root,name,str(r.status),tables(r,cfg,name))
             else:
                 from .foundation_network import NetworkResult
                 if isinstance(r,NetworkResult):
-                    win=tk.Toplevel(self.root);win.title('MEF independente — '+e['name']);win.geometry('1000x660');win.transient(self.root)
-                    wrap=ttk.Frame(win,padding=10);wrap.pack(fill='both',expand=True)
-                    txt=tk.Text(wrap,wrap='word');bar=ttk.Scrollbar(wrap,orient='vertical',command=txt.yview);txt.configure(yscrollcommand=bar.set)
-                    txt.pack(side='left',fill='both',expand=True);bar.pack(side='right',fill='y')
-                    txt.insert('1.0',network_export.summary_text(r));txt.configure(state='disabled')
-                    ttk.Label(win,text='Exportar pela síntese do projeto (PDF, HTML, XLSX ou ZIP).').pack(pady=5)
-                    ttk.Button(win,text='Fechar',command=win.destroy).pack(pady=5)
+                    # The independent MEF result has the same physical-result
+                    # contract. Reuse the paginated individual detail instead of
+                    # maintaining a second text-only view.
+                    from .independent_mef import configured_independent
+                    from .element_report import tables
+                    from .element_detail_ui import ElementDetailWindow
+                    from .report_network_presentation import report_config
+                    project=self.project_from_gui()
+                    cfg=report_config(configured_independent(e,project),project)
+                    ElementDetailWindow(self.root,e['name'],str(r.status),tables(r,cfg,e['name']))
                     return
                 # Do not silently load geometry into editable forms. Open the
                 # current result in its dedicated summary; export via project tab.
@@ -738,11 +794,19 @@ class FootingsEC7GUI:
                 ttk.Button(win,text='Fechar',command=win.destroy).pack(pady=5)
         except Exception as exc:messagebox.showerror(APP_NAME,str(exc),parent=self.root)
 
-    def _export_whole_selection(self,fmt):
+    def _export_whole_selection(self,fmt,*,whole=False):
         try:
             j,e=self._whole_selected_job();r=j['result']
             if e['kind']=='network':
-                self.network_result=r;self._network_calculation_snapshot=(e['name'],j['signature'],False);self._export_network_gui(fmt);return
+                if whole:
+                    self.network_result=r;self._network_calculation_snapshot=(e['name'],j['signature'],False);self._export_network_gui(fmt);return
+                name=str(self.project_results_tree.item(self.project_results_tree.selection()[0],'values')[0])
+                from .element_report import export_element
+                from .report_network_presentation import report_config
+                cfg=report_config(e['network'],self.project_from_gui())
+                path=filedialog.asksaveasfilename(defaultextension='.'+fmt,initialfile=name+'.'+fmt,filetypes=[(fmt.upper(),'*.'+fmt)])
+                if path:self._start_single_report_export(lambda data,target:export_element(data,target,cfg,name,fmt),r,path)
+                return
             path=filedialog.asksaveasfilename(defaultextension='.'+fmt,initialfile=e['name']+'.'+fmt,filetypes=[(fmt.upper(),'*.'+fmt)])
             if not path:return
             from .foundation_network import NetworkResult
@@ -840,7 +904,7 @@ class FootingsEC7GUI:
 
     def calculate_selected_gui(self) -> None:
         entry=self._active_registered_foundation()
-        if entry and (associated_assemblies(self.foundation_registry,entry['name']) or self.vars['imef.enabled'].get()):
+        if entry:
             # Persist explicit edits before checking network source signatures.
             if not self._site_update_active_registry():return
             entry=next(e for e in self.foundation_registry if e['name']==entry['name'])
@@ -984,7 +1048,7 @@ class FootingsEC7GUI:
             ("L — dimensão Y", "geo.L", "m", 2.40),
             ("h — espessura", "geo.h", "m", 0.55),
             ("Profundidade D", "geo.D", "m", 1.00),
-            ("Altura das reações acima da base", "geo.action_height_above_base", "m", 0.55),
+            ("Altura das reações (automática = h nos projetos novos)", "geo.action_height_above_base", "m", 0.55),
             ("Inclinação da base (apenas 0° nesta versão)", "geo.base_inclination_deg", "°", 0.0),
             ("Peso volúmico do betão", "geo.gamma_concrete", "kN/m³", 25.0),
             ("Peso volúmico do aterro", "geo.gamma_backfill", "kN/m³", 18.0),
@@ -1239,13 +1303,15 @@ class FootingsEC7GUI:
         ttk.Label(f,text="Combinações cobertas por qRd").grid(row=44,column=0,sticky="w",padx=5,pady=4)
         ttk.Combobox(f,textvariable=self._v("soil.q_rd_scope",""),values=list(GUI_QRD_SCOPES),state="readonly",width=26).grid(row=44,column=1,sticky="w",padx=5,pady=4)
         self._entry(f,45,"Fonte / âmbito de qRd — estudo / data","soil.q_rd_source","", "", width=55)
-        ttk.Label(f,text="σadm (ELS) e qRd (ELU) são independentes: não existe fator automático de conversão. "
+        ttk.Checkbutton(f,text="Adotar estimativa ELU (hipótese do projetista; base bruta seca)",variable=self._v("soil.estimated_elu_enabled",False)).grid(row=47,column=0,columnspan=5,sticky="w",padx=5,pady=4)
+        self._entry(f,48,"Fator da estimativa ELU × σadm","soil.estimated_elu_factor","",1.5)
+        ttk.Label(f,text="σadm (ELS) e qRd documentado (ELU) são independentes. A estimativa ELU é opcional e não qualifica GEO. "
                   "No modo de tensão limite, deslizamento e assentamentos exigem dados adicionais; "
                   "qRd tem de corresponder à área efetiva, à combinação, às ações e ao N.F. declarados.",
                   foreground="#7a4b00",wraplength=900).grid(row=46,column=0,columnspan=5,sticky="w",padx=5,pady=6)
         # Guardar os campos por método; manter parâmetros de água e solo visíveis
         # porque também são usados na interação solo-estrutura e no peso próprio.
-        limit_widgets={r:[] for r in range(38,47)}
+        limit_widgets={r:[] for r in range(38,49)}
         for widget in f.winfo_children():
             info=widget.grid_info()
             if info and int(info.get("row",-1)) in limit_widgets:
@@ -1258,8 +1324,8 @@ class FootingsEC7GUI:
                 r=int(info["row"])
                 child.grid_configure(row=r-35 if r>=35 else r+14)
         ttk.Button(f,text="Estimar módulo de reação vertical (ks)…",command=self._site_estimate_vertical).grid(row=49,column=0,columnspan=3,sticky="w",padx=5,pady=8)
-        self._section(f,"MEF 3D — fundações independentes no cálculo integral",51)
-        ttk.Checkbutton(f,text="Usar percurso MEF independente (experimental)",variable=self._v("imef.enabled",False)).grid(row=53,column=0,columnspan=5,sticky="w",padx=5,pady=4)
+        self._section(f,"Motor de análise — fundações independentes",51)
+        ttk.Checkbutton(f,text="OpenSeesPy 3D (desmarcar apenas para referência analítica)",variable=self._v("imef.enabled",False)).grid(row=53,column=0,columnspan=5,sticky="w",padx=5,pady=4)
         self._entry(f,54,"Módulo de reação vertical ks","imef.ks_kN_m3","kN/m³",0.)
         self._entry(f,55,"Módulo de reação tangencial kt","imef.kt_kN_m3","kN/m³",0.)
         self._entry(f,56,"Coeficiente de atrito μ","imef.mu","",0.)
@@ -1286,7 +1352,8 @@ class FootingsEC7GUI:
         enabled=mode=="limit" or legacy
         for row,widgets in self._soil_limit_widgets.items():
             visible=enabled and (row in (38,46) or (39<=row<=42 and (state=="sls" or legacy))
-                                 or (43<=row<=45 and state=="uls" and not legacy))
+                                 or (43<=row<=45 and state=="uls" and not legacy)
+                                 or (row in (47,48) and (state=="sls" or legacy)))
             for widget in widgets:
                 (widget.grid if visible else widget.grid_remove)()
 
@@ -1844,7 +1911,7 @@ class FootingsEC7GUI:
         self.ext_vars={}
         self.ext_frame={}
         fields=[('name','Designação','Fundação F1'),('B','B — dimensão X [m]','4.0'),('L','L — dimensão Y [m]','1.8'),('h','h — espessura [m]','0.6'),
-                ('D','Profundidade D [m]','1.0'),('reference_height','Cota da reação sobre a base [m]','0.6'),
+                ('D','Profundidade D [m]','1.0'),('reference_height','Altura das reações [m] (automática = h)','0.6'),
                 ('wall_x','Eixo X da parede (corrida) [m]','0'),('wall_y','Eixo Y da parede (corrida) [m]','0'),('wall_length','Comprimento físico da parede [m] (0 = L)','0'),('wall_thickness','Espessura da parede (corrida) [m]','0.25'),('global_node','Nó resultante do núcleo','1')]
         self.ext_field_widgets={}
         for ix,(key,label,default) in enumerate(fields,3):
@@ -2341,7 +2408,9 @@ class FootingsEC7GUI:
         self.status_var.set(f'{name}: geometria e ações associadas ao cadastro. Guarde o projeto (Ctrl+S).')
 
     def _extended_config_from_gui(self)->extended.ExtendedProject:
-        kwargs={k:(v.get().strip() if k in ('name','global_node') else float(v.get().strip().replace(',','.'))) for k,v in self.ext_vars.items()}
+        automatic=getattr(self,'_action_reference_policy','registered')=='footing_top'
+        kwargs={k:(v.get().strip() if k in ('name','global_node') else float(v.get().strip().replace(',','.'))) for k,v in self.ext_vars.items() if not (automatic and k=='reference_height')}
+        if automatic:kwargs['reference_height']=kwargs['h']
         obj=extended.ExtendedProject(kind=self.ext_kind_var.get(),frame=dict(self.ext_frame) if self.ext_kind_var.get() in ("strip","core") else {},**kwargs)
         obj.supports=extended.parse_supports(self.ext_supports_text.get('1.0','end'))
         obj.walls=extended.parse_walls(self.ext_walls_text.get('1.0','end'))
@@ -3927,7 +3996,7 @@ class FootingsEC7GUI:
             self._reset_project_filters()
             for iid,key in self._whole_row_jobs.items():
                 job=self._whole_results[key]
-                if entry['name']==key or entry['name'] in job['members']:
+                if (entry['name']==key and entry['kind']=='network') or str(self.project_results_tree.item(iid,'values')[0])==entry['name']:
                     self.project_results_tree.selection_set(iid);self.project_results_tree.see(iid)
                     self._navigate('results');self.results_mode_tabs.select(self.project_results_frame)
                     self._show_whole_selection();return
@@ -5277,6 +5346,11 @@ class FootingsEC7GUI:
             entry=self.foundation_registry[int(selection[0])]
         try:
             kind=entry['kind']
+            if not explicit_model and role(entry)!='alternative' and kind in ('isolated','combined','strip','core','network'):
+                if kind=='network' and role(entry)=='automatic' and not connected_sources(self.foundation_registry,entry):raise CalculationError('O conjunto já não tem ligações físicas. Selecione uma sapata.')
+                names=list(member_names(entry)) if kind=='network' else [entry['name']]
+                self.calculate_whole_project_gui(selected_names=names)
+                return
             if not explicit_model and role(entry)!='alternative':
                 try:
                     component=derive_component(self.foundation_registry,self.node_coordinates,entry)
@@ -5337,6 +5411,12 @@ class FootingsEC7GUI:
             messagebox.showerror(APP_NAME,str(exc))
 
     def _start_connected_calculation(self,entry,explicit_model=False):
+        # Primary models use the same validated selection and session cache.
+        # Explicit alternatives remain isolated from primary project results.
+        if not explicit_model:
+            self.calculate_whole_project_gui(selected_names=list(member_names(entry)))
+            return
+        case_workers=2 if self._parallel_mef.get() else 1
         project=self.project_from_gui()
         registry=copy.deepcopy(self.foundation_registry)
         cfg=copy.deepcopy(entry['network'])
@@ -5364,7 +5444,7 @@ class FootingsEC7GUI:
         def worker():
             try:
                 with calculation_progress(lambda *v:self._network_calculation_queue.put(('stage',v,entry['name'],fingerprint,explicit_model)),cancel):
-                    result=solve_registered_network(cfg,registry,project)
+                    result=solve_registered_network(cfg,registry,project,case_workers=case_workers)
                     checkpoint()
                 self._network_calculation_queue.put(('ok',result,entry['name'],fingerprint,explicit_model))
             except CalculationCancelled as exc:self._network_calculation_queue.put(('cancelled',str(exc),entry['name'],fingerprint,explicit_model))
@@ -6301,7 +6381,7 @@ DOMÍNIO DE APLICAÇÃO E LIMITAÇÕES
             column_offset_x=self._float("geo.column_offset_x"), column_offset_y=self._float("geo.column_offset_y"),
             position_reference_x=GUI_POSITION_X.get(str(self.vars["geo.position_reference_x"].get()),str(self.vars["geo.position_reference_x"].get())),
             position_reference_y=GUI_POSITION_Y.get(str(self.vars["geo.position_reference_y"].get()),str(self.vars["geo.position_reference_y"].get())),
-            D=self._float("geo.D"), action_height_above_base=self._float("geo.action_height_above_base"),
+            D=self._float("geo.D"), action_height_above_base=self._float("geo.h") if getattr(self,"_action_reference_policy","registered")=="footing_top" else self._float("geo.action_height_above_base"),
             base_inclination_deg=self._float("geo.base_inclination_deg"), c_nom=self._float("geo.c_nom"),
             nominal_bar_diameter_mm=self._float("geo.nominal_bar_diameter_mm"),
             gamma_concrete=self._float("geo.gamma_concrete"), gamma_backfill=self._float("geo.gamma_backfill"),
@@ -6330,6 +6410,8 @@ DOMÍNIO DE APLICAÇÃO E LIMITAÇÕES
             sigma_adm_type=GUI_SIGMA_TYPES.get(str(self.vars["soil.sigma_adm_type"].get()),str(self.vars["soil.sigma_adm_type"].get())),
             sigma_adm_source=str(self.vars["soil.sigma_adm_source"].get()).strip(),
             allow_elu_reference=False,
+            estimated_elu_enabled=bool(self.vars["soil.estimated_elu_enabled"].get()),
+            estimated_elu_factor=self._float("soil.estimated_elu_factor"),
             analysis_mode=GUI_ANALYSIS_MODES.get(str(self.vars["soil.analysis_mode"].get()), str(self.vars["soil.analysis_mode"].get())), phi_k_deg=self._float("soil.phi_k_deg"),
             c_k=self._float("soil.c_k"), cu_k=self._float("soil.cu_k"), gamma_unsat=self._float("soil.gamma_unsat"),
             gamma_sat=self._float("soil.gamma_sat"), gamma_water=self._float("soil.gamma_water"),
@@ -6370,7 +6452,11 @@ DOMÍNIO DE APLICAÇÃO E LIMITAÇÕES
             nx,ny=self._float('imef.mesh_nx'),self._float('imef.mesh_ny')
             if not all(__import__('math').isfinite(v) and v.is_integer() for v in (nx,ny)):raise CalculationError('Malha MEF independente: valores inteiros obrigatórios.')
             imef=dict(enabled=True,ks_kN_m3=self._float('imef.ks_kN_m3'),kt_kN_m3=self._float('imef.kt_kN_m3'),mu=self._float('imef.mu'),reference=str(self.vars['imef.reference'].get()).strip(),mesh_nx=int(nx),mesh_ny=int(ny))
-        return ProjectData(
+        from .action_reference import apply_top_reference
+        return apply_top_reference(ProjectData(
+            action_reference_policy=getattr(self,"_action_reference_policy","footing_top"),
+            network_punching_beta_mode=getattr(self,"_network_punching_beta_mode","general"),
+            network_geometry_lock=__import__("copy").deepcopy(getattr(self,"_network_geometry_lock",{})),
             independent_mef_settings=imef,
             batch_node_spec=str(self.batch_spec_var.get()),
             node_geometries={key:dict(value) for key,value in self.node_geometry_overrides.items()},
@@ -6392,9 +6478,14 @@ DOMÍNIO DE APLICAÇÃO E LIMITAÇÕES
             notes=self.notes_text.get("1.0","end").strip(), geometry=g, materials=m, soil=s,
             actions_c1=act("C1","DA1 - Combinação 1"), actions_c2=act("C2","DA1 - Combinação 2"),
             actions_sls=act("SLS","ELS"), reaction_table=reaction_table, layers=layers,
-        )
+        ))
 
     def load_project_to_gui(self,p:ProjectData)->None:
+        if getattr(self,'_response_cache',None) is not None:
+            self._response_cache.cleanup();self._response_cache=None
+        self._action_reference_policy=p.action_reference_policy
+        self._network_punching_beta_mode=p.network_punching_beta_mode
+        self._network_geometry_lock=__import__("copy").deepcopy(p.network_geometry_lock)
         self._confirmed_materials=asdict(p.materials)
         self._whole_results={};self._whole_row_jobs={}
         if hasattr(self,"project_results_tree"):
@@ -6871,6 +6962,8 @@ DOMÍNIO DE APLICAÇÃO E LIMITAÇÕES
         vars={k:tk.BooleanVar(value=True) for k in ('xlsx','pdf','html')}
         for k,title in (('xlsx','XLSX — dados técnicos'),('pdf','PDF — memória de cálculo'),('html','HTML — memória navegável')):
             ttk.Checkbutton(f,text=title,variable=vars[k]).pack(anchor='w')
+        individual=tk.BooleanVar(value=True)
+        ttk.Checkbutton(f,text='Incluir relatórios de cada sapata e viga dos conjuntos',variable=individual).pack(anchor='w')
         ttk.Label(f,text='O índice de resultados e os dados JSON.gz integrais são sempre incluídos. As omissões e os estados pendentes ficam explícitos.',wraplength=460,style='Sub.TLabel').pack(anchor='w',pady=8)
         caption=tk.StringVar()
         def update(*_):
@@ -6880,7 +6973,7 @@ DOMÍNIO DE APLICAÇÃO E LIMITAÇÕES
         ttk.Label(f,textvariable=caption,style='Section.TLabel').pack(anchor='w',pady=(3,8))
         buttons=ttk.Frame(f);buttons.pack(fill='x')
         def confirm():
-            out.update(session_only=scope.get()=='session',**{'include_'+k:v.get() for k,v in vars.items()});win.destroy()
+            out.update(session_only=scope.get()=='session',include_elements=individual.get(),**{'include_'+k:v.get() for k,v in vars.items()});win.destroy()
         ttk.Button(buttons,text='Continuar…',style='Accent.TButton',command=confirm).pack(side='right')
         ttk.Button(buttons,text='Cancelar',command=win.destroy).pack(side='right',padx=5)
         win.grab_set();self.root.wait_window(win)
@@ -6962,16 +7055,22 @@ DOMÍNIO DE APLICAÇÃO E LIMITAÇÕES
         self.workspace_label.set(f"{name}  ·  Rev. {rev}" if rev else name)
 
     def new_project(self)->None:
+        if self._network_calculation_busy or self._network_mesh_busy or self._extended_busy or any(t is not None and t.is_alive() for t in (self._project_export_worker,self._export_worker,self._auto_worker,self._batch_worker)):
+            messagebox.showwarning(APP_NAME, "Aguarde a conclusão ou cancele a operação atual antes de mudar de projeto.")
+            return
         self.project_path = None
         self._workspace_meta = {"revision": 0, "history": []}
         self.result = None
         self.batch_result = None
         self.batch_results_frame.pack_forget()
-        self.load_project_to_gui(ProjectData(layers=[]))
+        self.load_project_to_gui(ProjectData(layers=[],action_reference_policy="footing_top",independent_mef_settings={"enabled":True}))
         self._refresh_workspace_label()
         self.status_var.set("Novo projeto criado — guardar revisões para preservar os nós e alterações")
 
     def open_project(self)->None:
+        if self._network_calculation_busy or self._network_mesh_busy or self._extended_busy or any(t is not None and t.is_alive() for t in (self._project_export_worker,self._export_worker,self._auto_worker,self._batch_worker)):
+            messagebox.showwarning(APP_NAME, "Aguarde a conclusão ou cancele a operação atual antes de mudar de projeto.")
+            return
         path = filedialog.askopenfilename(filetypes=[("Projeto FootingsEC7", "*.json"), ("Todos os ficheiros", "*.*")])
         if not path:
             return

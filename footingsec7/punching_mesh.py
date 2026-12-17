@@ -35,16 +35,21 @@ def _partition(xy, weights):
     return [rect(0,u,0,vleft),rect(u,1,0,vright),rect(u,1,vright,1),rect(0,u,vleft,1)]
 
 
-def recover_cells(p, rows, mesh, xy):
+def recover_cells(p, rows, mesh, xy, *, allow_triangles=False):
     ids={int(r['node']):i for i,r in enumerate(rows)}
     if len(ids)!=len(rows):raise ValueError('Nós de contacto duplicados.')
     pieces=[[] for _ in rows];elements=[]
     for tags in mesh:
-        if len(tags)!=4 or len(set(tags))!=4 or any(t not in ids for t in tags):raise ValueError('Conectividade Q4 incompatível com o contacto.')
+        if len(tags) not in ((3,4) if allow_triangles else (4,)) or len(set(tags))!=len(tags) or any(t not in ids for t in tags):raise ValueError('Conectividade de casca incompatível com o contacto ou formulação não autorizada.')
         indices=[ids[t] for t in tags];coords=xy[indices];g=Polygon(coords)
         if not g.is_valid or g.area<=0:raise ValueError('Elemento de contacto inválido.')
-        weights=quad_areas(coords);parts=_partition(coords,weights)
-        if not np.allclose([v.area for v in parts],weights,rtol=1e-8,atol=1e-10):raise ValueError('Partição Q4 não conservativa.')
+        if len(tags)==3:
+            # Native linear T3: the median-dual control polygon has exactly
+            # integral(N_i)=A/3. No reconstruction of first moment is imposed.
+            centre=coords.mean(axis=0);weights=np.full(3,g.area/3)
+            parts=[Polygon([coords[i],(coords[i]+coords[(i+1)%3])/2,centre,(coords[i]+coords[(i-1)%3])/2]) for i in range(3)]
+        else:weights=quad_areas(coords);parts=_partition(coords,weights)
+        if not np.allclose([v.area for v in parts],weights,rtol=1e-8,atol=1e-10):raise ValueError('Partição de casca não conservativa.')
         for i,v in zip(indices,parts):pieces[i].append(v)
         elements.append(g)
     if any(not v for v in pieces):raise ValueError('Nó sem elemento tributário.')

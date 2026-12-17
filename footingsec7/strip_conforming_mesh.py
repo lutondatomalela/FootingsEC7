@@ -57,7 +57,13 @@ def plan_grid(p, nx, ny, positions, specs, *, other_x=(), other_y=()):
     ax=_unique([-p.B/2,0.,p.B/2,*other_x,*[v[2] for v in positions],*[v[0] for v in (poly or [])]])
     ay=_unique([-p.L/2,0.,p.L/2,*other_y,*[v[3] for v in positions],*[v[1] for v in (poly or [])]])
     a=np.deg2rad(p.angle_deg);rot=np.array([[np.cos(a),np.sin(a)],[-np.sin(a),np.cos(a)]])
-    center=np.array([p.x,p.y]);hx=p.B/nx;hy=p.L/ny
+    center=np.array([p.x,p.y])
+    overrides={tuple(s['trace_base_mesh']) for s in specs if s.get('full_partition') and 'trace_base_mesh' in s}
+    if len(overrides)>1:raise ValueError('Malhas base locais incompatíveis na mesma placa.')
+    if overrides:
+        nx,ny=next(iter(overrides))
+        if any(type(v) is not int or v<4 or v>24 or v%2 for v in (nx,ny)):raise ValueError('Malha base local inválida.')
+    hx=p.B/nx;hy=p.L/ny
     try:grid=_grid(ax,ay,hx,hy)
     except ValueError as exc:return None,[row(s,'NÃO CONFORMADA',str(exc)) for s in specs]
     audit=[];accepted=0
@@ -74,8 +80,36 @@ def plan_grid(p, nx, ny, positions, specs, *, other_x=(), other_y=()):
             if target.area<=EPS:raise ValueError('Faixa sem área física interior.')
             if target.geom_type!='Polygon' or target.interiors:raise ValueError('Faixa física desconexa ou com abertura.')
             vx,vy=zip(*target.exterior.coords)
-            bx=_unique(ax+list(vx));by=_unique(ay+list(vy));candidate=_grid(bx,by,hx,hy)
+            bx=_unique(ax+list(vx));by=_unique(ay+list(vy));extra={}
+            if s.get('full_partition'):
+                divisions=s.get('trace_refinement_divisions',0)
+                depth=float(s.get('trace_refinement_depth_m',0.))
+                if type(divisions) is not int or not 0<=divisions<=16 or not isfinite(depth) or depth<0 or (depth and divisions<2):
+                    raise ValueError('Refinamento dirigido: divisões/ profundidade inválidas.')
+                if divisions:
+                    from shapely.geometry import Point
+                    width=float(s['original_strip_width_m'])
+                    if not isfinite(width) or width<=0:raise ValueError('Largura física inválida.')
+                    # Structured meshes propagate the inserted grid lines to
+                    # the complete plate. No movement of existing anchors.
+                    # Trace samples must be on the physical cut; a shortened
+                    # trace remains incomplete in section recovery.
+                    samples=[o+u*t for u in np.linspace(-width/2,width/2,divisions+1)]
+                    trace=[q for q in samples if base.buffer(EPS).covers(Point(q))]
+                    if not trace:raise ValueError('Traço dirigido sem pontos no betão.')
+                    if abs(n[0])>1-EPS:by=_unique(by+[float(q[1]) for q in trace])
+                    else:bx=_unique(bx+[float(q[0]) for q in trace])
+                    if depth:
+                        # At most 2*divisions normal intervals; restrict to the
+                        # physical bounding box. Additional cells stay bounded.
+                        normal_stations=[o+u*n for u in np.linspace(-depth,depth,2*divisions+1)]
+                        bounds=base.bounds
+                        if abs(n[0])>1-EPS:bx=_unique(bx+[float(q[0]) for q in normal_stations if bounds[0]-EPS<=q[0]<=bounds[2]+EPS])
+                        else:by=_unique(by+[float(q[1]) for q in normal_stations if bounds[1]-EPS<=q[1]<=bounds[3]+EPS])
+                    extra=dict(trace_refinement_divisions=divisions,trace_refinement_depth_m=depth,trace_points_inserted=len(trace),refinement_scope='Linhas de grelha estruturada propagadas na placa física.')
+            if overrides:extra['trace_base_mesh']=[nx,ny]
+            candidate=_grid(bx,by,hx,hy)
             ax,ay,grid=bx,by,candidate;accepted+=1
-            audit.append({**row(s,'ESTAÇÕES INSERIDAS'), 'target_area_m2':float(target.area)})
+            audit.append({**row(s,'ESTAÇÕES INSERIDAS'), 'target_area_m2':float(target.area),**extra})
         except (ValueError,TypeError,KeyError,ArithmeticError) as exc:audit.append(row(s,'NÃO CONFORMADA',str(exc)))
     return (grid if accepted else None),audit

@@ -34,12 +34,16 @@ def patch_audit(ops,pads,nodes,quads,contact_points,nodal_loads,beams,beam_end_n
     if len(soil)!=len(contact_points) or len(xy)!=len(nodes) or set(soil)!=set(xy) or set(nodal_loads)-set(xy):raise ValueError('Nodos/ações de contacto incompatíveis.')
     ties={n for pair in interface_ties for n in pair[:2]}
     # Separate actual beam end resisting forces from distributed nodal loads.
-    beam_forces=defaultdict(lambda:np.zeros(6));rib_pads=set()
+    beam_forces=defaultdict(lambda:np.zeros(6));beam_terminal_nodes=set();rib_pads=set()
     for i,b in enumerate(beams):
         if b.internal_rib:rib_pads.add(b.start);rib_pads.add(b.end);continue
         raw=np.asarray(ops.eleResponse(500000+i,'globalForce'),dtype=float)
         if raw.shape!=(12,) or not np.isfinite(raw).all():raise ValueError('Resposta nodal de viga inválida.')
-        for n,f in zip(beam_end_nodes[i],raw.reshape(2,6)):beam_forces[n]+=f
+        for n,f in zip(beam_end_nodes[i],raw.reshape(2,6)):
+            beam_forces[n]+=f
+            # Opposing end actions must not hide an ambiguous individual
+            # terminal by cancellation at a shared node.
+            if np.linalg.norm(f)>1e-8:beam_terminal_nodes.add(n)
     grouped=defaultdict(list)
     for r in plans:grouped[owners.get(r['member'],r['member'])].append(r)
     active=set(grouped);by=defaultdict(list)
@@ -83,7 +87,7 @@ def patch_audit(ops,pads,nodes,quads,contact_points,nodal_loads,beams,beam_end_n
                     selected=ids[choose];fracarea=np.bincount(selected.ravel(),weights=weights[choose].ravel(),minlength=nnode);frac=fracarea/node_area;mask=frac>1e-10;whole=frac>=1.-1e-8;partial=mask & ~whole
                     if np.any(frac>1+1e-8):raise ValueError('Frações tributárias superiores a um.')
                     if any(tags[i] in ties for i in np.flatnonzero(mask)):raise ValueError('Interface equalDOF no subdomínio; forças de restrição não recuperadas.')
-                    if np.any(np.linalg.norm(bf[partial],axis=1)>1e-8):raise ValueError('Extremidade de viga na fronteira discreta; repartição da força concentrada não definida.')
+                    if any(tags[i] in beam_terminal_nodes for i in np.flatnonzero(partial)):raise ValueError('Extremidade de viga na fronteira discreta; repartição da força concentrada não definida.')
                     internal=np.zeros((nnode,6));np.add.at(internal,selected.ravel(),raw[choose].reshape(-1,6));external=frac[:,None]*ext-bf*whole[:,None]
                     residual=internal-external
                     int_res=float(np.max(np.abs(residual[whole][:,known_idx]))) if np.any(whole) else 0.

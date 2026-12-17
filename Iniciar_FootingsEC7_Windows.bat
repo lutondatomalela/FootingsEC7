@@ -1,24 +1,15 @@
 @echo off
-setlocal EnableExtensions
+setlocal
 cd /d "%~dp0"
-if not exist ".venv\Scripts\python.exe" goto no_env
-".venv\Scripts\python.exe" -c "import sys,struct;assert sys.version_info[:2] == (3,12) and struct.calcsize('P')*8 == 64" >nul 2>&1
-if errorlevel 1 goto wrong_env
-".venv\Scripts\python.exe" "FootingsEC7.py" %*
-if errorlevel 1 (
- echo.
- echo O programa terminou com erro.
- echo Execute Diagnosticar_OpenSeesPy_Windows.bat.
- pause
-)
-exit /b %errorlevel%
-:no_env
-echo O ambiente privado .venv nao existe.
-echo Execute primeiro Instalar_OpenSeesPy_Windows.bat.
-pause
-exit /b 1
-:wrong_env
-echo O .venv nao utiliza Python 3.12 x64.
-echo Renomeie .venv para .venv_antiga e reinstale.
-pause
+if not exist ".venv\footings-ready.txt" goto missing
+findstr /x /l /c:"FootingsEC7 3.0.0 base runtime ready" ".venv\footings-ready.txt" >nul
+if errorlevel 1 goto missing
+if not exist ".venv\Scripts\python.exe" goto missing
+".venv\Scripts\python.exe" -E -s -B FootingsEC7.py %*
+set "RESULT=%ERRORLEVEL%"
+if not "%RESULT%"=="0" if "%~1"=="" pause
+exit /b %RESULT%
+:missing
+echo Execute primeiro Instalar_FootingsEC7_Windows.bat.
+if "%~1"=="" pause
 exit /b 2

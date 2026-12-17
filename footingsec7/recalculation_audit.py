@@ -16,7 +16,7 @@ from pathlib import Path
 import shutil
 from typing import Any
 
-from .soil_limit import is_sls_limit, is_uls_limit
+from .soil_limit import is_sls_limit, is_uls_limit, is_estimated_elu, estimated_elu_note
 from .data import ProjectData, VERSION
 from .inputs import parse_case_spec
 from .project_export import list_exportable
@@ -107,6 +107,9 @@ def audit_project_data(raw: dict[str, Any], *, input_name: str = '(em memória)'
         elif not project.soil.sigma_adm_source.strip():
             _issue(issues, 'SOLO_SEM_FONTE', 'AVISO',
                    'σadm tem valor, mas não tem fonte geotécnica documentada.')
+        if is_estimated_elu(project.soil):
+            try: _issue(issues,'SOLO_QRD_ESTIMADO','AVISO',estimated_elu_note(project.soil))
+            except ValueError as exc: _issue(issues,'SOLO_QRD_ESTIMADO_INVALIDO','IMPEDIMENTO',str(exc))
         _issue(issues, 'SOLO_SIGMA_ADM', 'AVISO',
                'Modo σadm condicionado: não constitui, isoladamente, verificação integral EC7.')
     elif is_uls_limit(project.soil):

@@ -119,7 +119,7 @@ class NetworkResult:
     mesh_audit: dict = field(default_factory=dict)  # nominal solicitada e utilizada, tentativas geométricas
 
 
-def _validate(pads, beams, loads, *, grid, allow_single_merged=False, continuity_pairs=()):
+def _validate(pads, beams, loads, *, grid, allow_single_merged=False, continuity_pairs=(), native_nested_groups=()):
     if not ((1 if allow_single_merged else 2) <= len(pads) <= 20) or grid < 4 or grid > 25:
         raise NetworkError('Rede: necessárias 2 a 20 fundações; 4 <= células/eixo <= 25.')
     lookup={p.name:p for p in pads}
@@ -135,7 +135,11 @@ def _validate(pads, beams, loads, *, grid, allow_single_merged=False, continuity
     # de contornos ortogonais recortados não podem gerar falsos positivos.
     # Sobreposição verdadeira continua BLOQUEADA para impedir dupla contagem.
     from .network_interfaces import audit_physical_footprints
-    audit_physical_footprints(pads)
+    if native_nested_groups:
+        from .native_nested import validate_groups
+        continuity_pairs = validate_groups(pads, beams, native_nested_groups)
+    else:
+        audit_physical_footprints(pads)
     if not beams and not continuity_pairs and not (allow_single_merged and len(pads)==1):
         raise NetworkError('Rede sem vigas ou continuidade física declarada: não pode redistribuir esforços.')
     if allow_single_merged and len(pads)==1 and any(not b.internal_rib for b in beams):

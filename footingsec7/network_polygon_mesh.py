@@ -26,7 +26,28 @@ def is_oblique(vertices):
         for a,b in zip(vertices,vertices[1:]+vertices[:1]))
 
 
-def polygon_quads(vertices,B,L,nx,ny,positions):
+class PolygonMeshResourceError(NetworkError):
+    """Explicit resource bound, not a geometric quality failure."""
+
+
+def validate_polygon_floor_divisions(value):
+    if type(value) is not int or not 32 <= value <= 64:
+        raise NetworkError('Refinamento poligonal: número de divisões do limite entre 32 e 64 (inteiro).')
+    return value
+
+
+def polygon_seed_spacing(B,L,nx,ny,*,floor_divisions=32):
+    """Nominal seed spacing; later quality recovery may vary actual cells.
+
+    The default preserves the legacy mesh. Explicit larger divisors reduce
+    the floor, subject to independent geometry and resource checks.
+    """
+    nominal=min(B/nx,L/ny)/2.
+    floor=max(B,L)/float(validate_polygon_floor_divisions(floor_divisions))
+    return dict(nominal_m=nominal,floor_m=floor,seed_m=max(nominal,floor),floor_active=nominal<=floor,floor_divisions=floor_divisions)
+
+
+def polygon_quads(vertices,B,L,nx,ny,positions,*,floor_divisions=32,audit=None):
     from scipy.spatial import Delaunay, QhullError
     Polygon,Point,_,unary_union=geometry_library()
     poly=Polygon(vertices)
@@ -34,14 +55,23 @@ def polygon_quads(vertices,B,L,nx,ny,positions):
         raise NetworkError('Malha poligonal: perímetro inválido ou com furos.')
     v=list(poly.exterior.coords)[:-1]
     # Smaller nominal spacing in the narrow leg; avoid excessive node count.
-    step=max(min(B/nx,L/ny)/2.,max(B,L)/32.)
+    spacing=polygon_seed_spacing(B,L,nx,ny,floor_divisions=floor_divisions)
+    step=spacing['seed_m']
+    if audit is not None:
+        audit.clear();audit.update(spacing)
+    # Opt-in research path: bound allocation before Delaunay. The unchanged
+    # default retains its historical behavior. Overall network cap is separate.
+    seed_budget=2200 if floor_divisions>32 else None
     # The reference point is inside the real slab, not in an empty bounding box.
     ref=Point(0,0) if poly.covers(Point(0,0)) else poly.representative_point()
     for scale in (1.,.8,1.2):
-        h=step*scale; points=[];index={}
+        h=step*scale; points=[];index={};building_quads=False
         def add(x,y):
             key=(round(float(x),9),round(float(y),9))
-            if key not in index:index[key]=len(points);points.append((float(x),float(y)))
+            if key not in index:
+                if seed_budget is not None and not building_quads and len(points)>=seed_budget:
+                    raise PolygonMeshResourceError('Refinamento poligonal: excedido limite de 2200 sementes antes da triangulação.')
+                index[key]=len(points);points.append((float(x),float(y)))
             return index[key]
         for a in v:add(*a)
         center=add(ref.x,ref.y);joins={}
@@ -69,7 +99,7 @@ def polygon_quads(vertices,B,L,nx,ny,positions):
                 if poly.contains(p) and poly.boundary.distance(p)>.25*h and all(hypot(x-a,y-b)>.25*h for a,b in anchors):add(x,y)
         try:tri=Delaunay(np.asarray(points))
         except QhullError:continue
-        faces=[];weights={};triangles=[]
+        seed_count=len(points);faces=[];weights={};triangles=[];building_quads=True
         try:
             for inds in tri.simplices:
                 ids=list(map(int,inds));a,b,c=[np.array(points[i]) for i in ids]
@@ -94,14 +124,16 @@ def polygon_quads(vertices,B,L,nx,ny,positions):
             edges=Counter(tuple(sorted((a,b))) for q in faces for a,b in zip(q,q[1:]+q[:1]))
             if any(n>2 for n in edges.values()):continue
             if any(poly.boundary.distance(Point(*((np.array(points[a])+np.array(points[b]))/2)))>1e-7 for (a,b),n in edges.items() if n==1):continue
+            if audit is not None:audit.update(generator='Delaunay — subdivisão QUAD',accepted_seed_m=h,seed_scale=scale,triangulation_seeds=seed_count,elements=len(faces))
             return points,faces,weights,center,joins
+        except PolygonMeshResourceError:raise
         except NetworkError:continue
     # The unconstrained regular seeds may leave sliver triangles next to short
     # re-entrant edges. Refine the original exact boundary, not the footprint.
-    return _refined_polygon_quads(poly,step,positions)
+    return _refined_polygon_quads(poly,step,positions,seed_budget=seed_budget,audit=audit)
 
 
-def _refined_polygon_quads(poly,h,positions):
+def _refined_polygon_quads(poly,h,positions,*,seed_budget=None,audit=None):
     """Bounded Delaunay refinement with explicit edge recovery and audit.
 
     All boundary vertices and beam endpoints are retained. The same QUAD
@@ -113,10 +145,13 @@ def _refined_polygon_quads(poly,h,positions):
     from shapely import contains_xy
     from collections import Counter
     v=np.asarray(poly.exterior.coords[:-1],dtype=float)
-    points=[];index={};boundary=[]
+    points=[];index={};boundary=[];building_quads=False
     def add(a):
         a=np.asarray(a,dtype=float);key=tuple(np.round(a,10))
-        if key not in index:index[key]=len(points);points.append(a)
+        if key not in index:
+            if seed_budget is not None and not building_quads and len(points)>=seed_budget:
+                raise PolygonMeshResourceError('Refinamento poligonal: excedido limite de 2200 sementes no refinamento local.')
+            index[key]=len(points);points.append(a)
         return index[key]
     ref=Point(0,0) if poly.covers(Point(0,0)) else poly.representative_point()
     center=add((ref.x,ref.y));joins={}
@@ -175,7 +210,7 @@ def _refined_polygon_quads(poly,h,positions):
         if not split and not len(bad):
             # Exact coverage, topological closure, positive Jacobians and first
             # moments. Keep only the interior triangles, not the convex hull.
-            triangles=[];faces=[];weights={}
+            seed_count=len(points);triangles=[];faces=[];weights={};building_quads=True
             try:
                 for ids in inter:
                     ids=list(map(int,ids));a,b,c=[points[i] for i in ids]
@@ -198,6 +233,7 @@ def _refined_polygon_quads(poly,h,positions):
                 edges=Counter(tuple(sorted((a,b))) for q in faces for a,b in zip(q,q[1:]+q[:1]))
                 if any(n>2 for n in edges.values()):break
                 if any(poly.boundary.distance(Point(*((points[a]+points[b])/2)))>1e-7 for (a,b),n in edges.items() if n==1):break
+                if audit is not None:audit.update(generator='Delaunay — refinamento local',accepted_seed_m=h,seed_scale=1.,triangulation_seeds=seed_count,elements=len(faces))
                 return [tuple(map(float,p)) for p in points],faces,weights,center,joins
             except NetworkError:break
         before=len(points)

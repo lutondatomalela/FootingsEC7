@@ -44,6 +44,8 @@ def audit_explicit_joint_topology(mesh:Mesh3D, pad_index:int, patch:dict,
     Apenas os apoios verticais de compressão na base são admissíveis neste
     âmbito. O atrito tangencial não é gerado automaticamente.
     """
+    if not isfinite(relative_equilibrium_tolerance) or not 0<relative_equilibrium_tolerance<=1e-7:
+        raise ValueError('STM: tolerância de equilíbrio inválida.')
     domain=audit_joint_patch_geometry(patch,mesh,pad_index,
                           concrete_edge_tolerance_mm=geometric_tolerance_mm)
     byname={n.name:n for n in nodes}
@@ -82,15 +84,15 @@ def audit_explicit_joint_topology(mesh:Mesh3D, pad_index:int, patch:dict,
     center=np.asarray(patch['center_xyz_m'],dtype=float)
     for n in nodes:
         f=np.array((n.fx_kN,n.fy_kN,n.fz_kN),dtype=float)
-        if not np.any(f):continue
-        # Podes acrescentar nós vazios, mas não cargas pontuais inventadas.
+        # Check every prescribed point even when its proposed force is zero.
+        # Self-equilibrated subsets can disappear without changing the torsor.
         if n.name not in expected:
-            invalid.append(n.name+' (ação não documentada)')
+            if np.any(f):invalid.append(n.name+' (ação não documentada)')
         else:
             p=expected[n.name]
             if np.linalg.norm(np.asarray((n.x_m,n.y_m,n.z_m))-p['xyz_m'],np.inf)>tol:
                 invalid.append(n.name+' (ponto de carga deslocado)')
-            if np.linalg.norm(f-p['force_kN'],np.inf)>max(1e-7,relative_equilibrium_tolerance*max(1.,np.linalg.norm(f,np.inf))):
+            if np.linalg.norm(f-p['force_kN'],np.inf)>max(1e-7,relative_equilibrium_tolerance*max(1.,np.linalg.norm(p['force_kN'],np.inf))):
                 invalid.append(n.name+' (ação de entrada alterada)')
         r=np.array((n.x_m,n.y_m,n.z_m))-center
         eqf+=f;eqm+=np.cross(r,f)

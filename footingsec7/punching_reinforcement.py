@@ -15,6 +15,7 @@ def propose(p, support, results, mat, cover_mm, face_shape):
     if any(abs(v['d_mm']-d)>1e-8 for v in results):raise ValueError('Alturas úteis divergentes entre combinações.')
     if any(v.get('unqualified_contour') is not None for v in results):return {'status':'POR VERIFICAR','reason':'Contornos residuais fora do mecanismo qualificado; não adotar armadura antes da revisão de corte/região D.'}
     failed=[g for v in results for g in v['perimeters'] if g['a_m']>0 and g.get('eligible',True) and g['ratio']>1+1e-9]
+    if any(v['face'].get('mechanism_pending') or v['face'].get('ratio') is None for v in results):return {'status':'POR VERIFICAR','reason':'Face resistente não demonstrada.'}
     if any(v['face']['ratio']>1+1e-9 for v in results):return {'status':'SEM SOLUÇÃO POR ARMADURA TRANSVERSAL','reason':'Limite na face excedido; aumentar Asw não resolve esmagamento.'}
     if not failed:return {'status':'SEM NECESSIDADE INDICADA','reason':'Todos os perímetros amostrados dentro da resistência do betão para os casos avaliados.'}
     if any(g['ratio']>1.5+1e-9 for g in failed):return {'status':'LIMITE DE REFORÇO EXCEDIDO (TRIAGEM)','reason':'Excede 1,5 vRd,c num perímetro amostrado; não aumentar Asw para mascarar a insuficiência.'}

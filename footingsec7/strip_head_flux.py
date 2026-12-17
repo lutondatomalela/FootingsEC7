@@ -8,6 +8,7 @@ componentwise interval bounds, not a fictitious continuum traction field.
 from collections import Counter
 import numpy as np
 from shapely.geometry import Point, LineString
+from shapely.ops import unary_union
 
 EPS=1e-7
 SCOPE='Torsor nodal de interface na cabeça da faixa; intervalos marginais sob repartição do mesmo vetor nodal por fração 0..1. Não limitam forças físicas opostas não identificáveis, não são esforços concomitantes dos extremos nem resistência EC2.'
@@ -18,6 +19,16 @@ def head_flux(target, o, n, coords, ids, choose, frac, internal, soil, bf, appli
     try:
         if sources is None or rows is None:raise ValueError('Sem proveniência das cargas físicas nodais.')
         n=np.asarray(n);t=np.array([-n[1],n[0]])
+        # Identify the actual internal mesh interface before classifying sources.
+        # A load on the physical free edge is not a load on the cut. In
+        # particular, a wall or column at a free edge must not be rejected
+        # solely because it lies on the boundary of the selected polygon.
+        def edges(cells):return Counter(tuple(sorted((int(a),int(b)))) for cell in cells for a,b in zip(cell,np.roll(cell,-1)))
+        all_edges=edges(ids);sel_edges=edges(ids[choose])
+        if any(v>2 for v in all_edges.values()):raise ValueError('Topologia de arestas não conforme.')
+        cut=[e for e,count in sel_edges.items() if count==1 and all_edges[e]==2]
+        if not cut:raise ValueError('Sem interface física interior.')
+        interface=unary_union([LineString(coords[list(e)]) for e in cut])
         # Point loads or line loads along the interface are ambiguous. A line
         # crossing transversely can be attributed by actual element quadrature.
         inside={}; crossing=set(); selected_shells=set(shell_tags[j] for j in choose) if shell_tags is not None else set()
@@ -26,8 +37,8 @@ def head_flux(target, o, n, coords, ids, choose, frac, internal, soil, bf, appli
             if s.shape=='point':g=Point(s.x1,s.y1)
             elif s.shape=='line':g=LineString([(s.x1,s.y1),(s.x2,s.y2)])
             else:raise ValueError('Forma física não recuperada.')
-            if g.distance(target.boundary)<=EPS:
-                if s.shape!='line' or shell_tags is None or g.intersection(target.boundary).length>EPS:
+            if g.distance(interface)<=EPS:
+                if s.shape!='line' or shell_tags is None or g.intersection(interface).length>EPS:
                     raise ValueError('Ação física sobre/atravessa fronteira: '+s.source)
                 crossing.add(i)
             inside[i]=target.covers(g)
@@ -62,9 +73,6 @@ def head_flux(target, o, n, coords, ids, choose, frac, internal, soil, bf, appli
         res=internal-ext
         if not np.isfinite(res).all():raise ValueError('Fluxo nodal não finito.')
         # Only edges shared with a non-selected cell transmit interface force.
-        def edges(cells):return Counter(tuple(sorted((int(a),int(b)))) for cell in cells for a,b in zip(cell,np.roll(cell,-1)))
-        all_edges=edges(ids);sel_edges=edges(ids[choose])
-        cut=[e for e,count in sel_edges.items() if count==1 and all_edges[e]==2]
         normal_distance=(coords-o)@n
         head=[e for e in cut if max(abs(normal_distance[list(e)]))<=EPS]
         if not head:raise ValueError('Cabeça sem aresta de interface física interior.')

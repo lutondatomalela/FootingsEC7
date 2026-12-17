@@ -1,42 +1,22 @@
-# FootingsEC7 v2.2.1-candidate
+# FootingsEC7 v3.0.0
 
-Ferramenta de apoio ao cálculo de fundações superficiais segundo NP EN 1997-1 e NP EN 1992-1-1 (primeira geração, Anexos Nacionais portugueses). **Pré-release de desenvolvimento. Não constitui qualificação integral do dimensionamento nem aprovação de um projeto.**
+Ferramenta de apoio ao cálculo de fundações superficiais segundo NP EN 1997-1 e NP EN 1992-1-1 (primeira geração, Anexos Nacionais aplicáveis). A v3.0.0 consolida a base computacional R03C: análise elástica, verificações simplificadas e resultados rastreáveis. A versão do software **não constitui aprovação regulamentar de um projeto**.
 
-## Âmbito
+## Funcionalidades
+- Cadastro de sapatas isoladas, combinadas, corridas, núcleos e vigas de equilíbrio.
+- Modelo R03C: cascas ASDShellT3 e vigas de Timoshenko, malha física, espessuras variáveis, interfaces distribuídas e contacto unilateral com atrito limitado.
+- Triagem N–M, tensões e fendilhação em CAR/QP, corte em regiões B e diagnósticos opcionais de punçoamento e regiões D.
+- Configuração por formulário e editor estruturado, seleção finita de armaduras em várias malhas, dashboard, mapas, medições e memória de cálculo.
+- Exportação PDF, HTML, XLSX e JSON.
 
-- Sapatas isoladas, combinadas, corridas, de núcleo e conjuntos de sapatas com vigas de equilíbrio.
-- Contacto solo–estrutura através do OpenSeesPy, exportação XLSX, HTML e PDF; pesquisa e filtragem da síntese do projeto.
-- Esquemas com sapatas, vigas, pilares e paredes; quadros de armaduras com distinção entre propostas e disposições efetivamente adotadas.
-- Otimização dos graus de liberdade auxiliares do contacto, cache opcional e execução por processos independentes no motor experimental.
+## Windows x64
 
-## Distribuição pública Windows
+[Descarregar a distribuição na página Releases](https://github.com/lutondatomalela/FootingsEC7/releases). Extrair o ZIP integralmente, instalar Python 3.12 x64 e Visual C++ Redistributable x64, executar Instalar_FootingsEC7_Windows.bat e Instalar_OpenSeesPy_Windows.bat. O EXE é um lançador nativo que usa as dependências separadamente instaladas; não mover apenas o executável. Primeira instalação requer Internet. O motor é obtido diretamente do PyPI mediante aceitação dos termos aplicáveis e não é redistribuído.
 
-A [pré-release Windows x64](https://github.com/lutondatomalela/FootingsEC7/releases) utiliza um lançador nativo `FootingsEC7.exe` e o código da aplicação, sem redistribuir as wheels Python ou DLL de terceiros. Extrair o ZIP, instalar Python 3.12 x64 e Visual C++ Redistributable, executar `Instalar_FootingsEC7_Windows.bat` e, para MEF, `Instalar_OpenSeesPy_Windows.bat` (termos do motor aplicáveis). Abrir depois o executável. Os scripts instalam as dependências diretamente do PyPI, em `.venv`, com versões e hashes fixados. A primeira instalação requer Internet. A compilação autónoma PyInstaller continua disponível para uso privado. O workflow público só publica após regressão e ensaios do lançador com e sem motor.
+Abrir FootingsEC7.exe para editar e guardar o projeto; Ficheiro > Estudo integrado R03C ou Iniciar_R03C_Windows.bat. Selecionar o projeto, Criar / editar..., rever parâmetros, guardar configuração e calcular. O ZIP inclui um exemplo sintético. Consultar [manual de utilização](MANUAL_R03C.md), [instalação](README_R03C.txt) e [changelog](CHANGELOG.md).
 
-## Instalação e execução
+## Âmbito e limitações
+O modelo R03C não equivale a uma verificação integral de todas as situações EC2/EC7. Geometria de topo comum e placas retangulares, propriedades uniformes por componente, contacto elástico unilateral limitado por Coulomb, sem histórico constitutivo ou apoio do solo sob vãos livres de viga. As verificações locais são simplificadas; quando faltam dados, não emitir aprovação. Sem dimensionamento resistente das vigas, amarrações, sobreposições, arranques ou compatibilidade executiva integral. Pressões e assentamentos são avaliados segundo parâmetros introduzidos; sigma_adm não demonstra resistência ELU ou DA1. A responsabilidade de validar as ações, solo, modelos e resultados é do projetista. O percurso histórico permanece acessível e não substitui a metodologia R03C.
 
-Recomenda-se Python 3.12 x64. No Windows, executar `Instalar_OpenSeesPy_Windows.bat` e `Iniciar_FootingsEC7_Windows.bat`, ou instalar diretamente:
-
-```powershell
-py -3.12 -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-opensees-optional.txt
-.venv\Scripts\python.exe FootingsEC7.py
-```
-
-Para a compilação Windows x64, com o Microsoft Visual C++ Redistributable instalado, selecionar Python 3.12 x64 e executar:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File packaging/build_windows.ps1 -Python .venv\Scripts\python.exe
-```
-
-O script executa a regressão com o motor real num ambiente separado e gera uma distribuição PyInstaller *one-dir* **sem OpenSeesPy incorporado**. Conservar `_internal` junto a `FootingsEC7.exe`. Para a análise MEF, usar o instalador incluído no ZIP, que obtém as wheels oficiais diretamente do PyPI, com SHA-256 fixado, para a pasta privada do utilizador. Sem motor válido, a análise 3D fica bloqueada. São obrigatórios os ensaios do executável com e sem motor. Consultar [os critérios de fecho](docs/FECHO_RELEASE.md) e a [compilação Windows](https://github.com/lutondatomalela/FootingsEC7/actions). O uso separado não elimina as condições de licença aplicáveis. A publicação pública de binários continua condicionada à revisão das licenças de todas as dependências.
-
-## Referências
-
-EC2 §3.1.6, §3.2.7, §6.1–6.5, §7.2–7.3, §8.3–8.4 e §9.8.2. EC7 §2.4.7.3.4.2 (DA1), §6.5, §6.6 e Anexo D, quando aplicável. Consultar a documentação em `docs/`.
-
-## Limitações
-
-A formulação contínua T3 mantém-se experimental, sem autorização para dimensionamento. A convergência física, a recuperação dos esforços locais, a compatibilização de armaduras, as regiões D e as verificações regulamentares ainda não qualificadas não são convertidas em estados OK. A resistência de cálculo do terreno não se deduz automaticamente da tensão admissível. É indispensável a apreciação do engenheiro projetista. Os dados privados e arquivos de auditoria de projetos não integram a distribuição.
-
-OpenSeesPy é uma dependência de terceiros: consultar [as condições de utilização e redistribuição](https://openseespydoc.readthedocs.io/en/latest/). O presente repositório não concede direitos sobre essas dependências. A licença de distribuição do código próprio deverá ser explicitada pelo titular.
+## Validação e distribuição
+Os workflows executam testes sintéticos com o motor real, compilação e ensaios do lançador em Windows, incluindo instalação limpa do ZIP. Os arquivos de investigação e os dados de projetos reais não integram a distribuição. Não são redistribuídas wheels/DLL do motor. Consultar os [termos do OpenSeesPy](https://openseespydoc.readthedocs.io/en/latest/) e do [OpenSees](https://opensees.github.io/OpenSeesDocumentation/developer/license.html). Este repositório não concede direitos sobre dependências de terceiros. O código próprio mantém os direitos do titular; não é adicionada uma licença de terceiros nem uma nova autorização de redistribuição.

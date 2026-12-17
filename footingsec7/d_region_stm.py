@@ -76,12 +76,14 @@ def verify_stm(nodes, members, loads, materials, *, loaded_faces=None):
 def irregular_demand(detail):
     """Retain actual concomitant control volume resultants for D-region design."""
     g=detail.get('unqualified_contour') or detail['governing']
+    if g is None:
+        return dict(status='REGIÃO D — MODELO RESISTENTE POR DEFINIR',scope_status='FORA DO ÂMBITO DO MODELO SIMPLES — VERIFICAÇÃO LOCAL EXTERNA',design_eligible=False,reference='EC2 5.6.4; 6.5; 6.2',volume_wrench_6d_local=None,required_boundary_wrench_6d_local=None,reason='Sem volume de controlo elegível; não inferir ações nulas.')
     wrench=g.get('wrench_6d_local')
     return dict(a_m=g['a_m'],u_m=g['u_m'],N_red_kN=g.get('Vred_kN'),Mx_red_kNm=g.get('Mx_red_kNm'),My_red_kNm=g.get('My_red_kNm'),Rsoil_kN=g.get('Rsoil_kN'),
                 volume_wrench_6d_local=wrench,required_boundary_wrench_6d_local=[-v for v in wrench] if wrench is not None else None,
                 support_local_m=detail.get('support_local_m'),local_origin_m=detail.get('local_origin_m'),local_angle_deg=detail.get('local_angle_deg'),
                 wrench_convention='Fx,Fy,Fz,Mx,My,Mz; Cartesian local, origin at support, z=0 shell plane. Continuous reconstruction; not a qualified boundary stress field.',
-                status='REGIÃO D — MODELO RESISTENTE POR DEFINIR',reference='EC2 5.6.4; 6.5; 6.2',
+                status='REGIÃO D — MODELO RESISTENTE POR DEFINIR',scope_status='FORA DO ÂMBITO DO MODELO SIMPLES — VERIFICAÇÃO LOCAL EXTERNA',design_eligible=False,reference='EC2 5.6.4; 6.5; 6.2',
                 reason='Resultantes concomitantes do volume; não são esforços de uma escora ou tirante. Verificar transferência, corte e mecanismo com modelo equilibrado e geometria/armaduras reais.')
 
 
