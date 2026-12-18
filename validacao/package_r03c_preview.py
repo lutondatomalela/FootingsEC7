@@ -1,4 +1,4 @@
-"""Build the R03C v3.0.0 Windows distribution, without engine/dependency binaries.
+"""Build the R03C v3.0.1 Windows distribution, without engine/dependency binaries.
 Allowlist runtime code/assets only, never archive project directories or tests.
 """
 import argparse,hashlib,json
@@ -41,7 +41,7 @@ def package(source,dest,commit):
     if dest.exists():raise FileExistsError(dest)
     if len(commit)!=40 or any(c not in '0123456789abcdef' for c in commit):raise ValueError('Commit SHA required')
     files=collect(source)
-    files['BUILD.json']=json.dumps(dict(commit=commit,channel='R03C_V3_0_0',design_eligible=False,program_version='3.0.0',standalone=False,external_motor=True),indent=2).encode('utf-8')
+    files['BUILD.json']=json.dumps(dict(commit=commit,channel='R03C_V3_0_1',design_eligible=False,program_version='3.0.1',standalone=False,external_motor=True),indent=2).encode('utf-8')
     manifest=''.join(hashlib.sha256(v).hexdigest()+'  '+k+'\n' for k,v in sorted(files.items()))
     files['SHA256SUMS.txt']=manifest.encode('utf-8')
     dest.parent.mkdir(parents=True,exist_ok=True)

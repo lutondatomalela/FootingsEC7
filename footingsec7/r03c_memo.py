@@ -14,6 +14,38 @@ PUBLIC='https://github.com/lutondatomalela/FootingsEC7'
 MAPS=(('pressure_CAR_kPa','Pressão de contacto - ELS CAR','kPa','ELS_C'),('pressure_ELU_kPa','Pressão de contacto - ELU','kPa','ELU'),('settlement_QP_mm','Assentamento - ELS QP','mm','ELS_QP'))
 
 
+def validate_maps(visuals):
+    """Reject inconsistent triangle fields before rendering any map."""
+    try:
+        parts=visuals['parts']
+        if not isinstance(parts,list) or not parts:
+            raise ValueError
+        for part in parts:
+            xy=np.asarray(part['xy'])
+            faces=np.asarray(part['faces'])
+            if (xy.ndim!=2 or xy.shape[1]!=2 or xy.dtype.kind not in 'iuf'
+                    or not np.isfinite(xy).all() or faces.ndim!=2 or not len(faces)
+                    or faces.shape[1]!=3 or faces.dtype.kind not in 'iu'
+                    or faces.min()<0 or faces.max()>=len(xy)
+                    or (np.diff(np.sort(faces,axis=1),axis=1)==0).any()):
+                raise ValueError
+            for key,*_ in MAPS:
+                v=np.asarray(part['fields'][key])
+                if (v.shape!=(len(faces),) or v.dtype.kind not in 'iuf'
+                        or not np.isfinite(v).all() or (v<0).any()):
+                    raise ValueError
+    except (TypeError,KeyError,ValueError,OverflowError) as exc:
+        raise ValueError('Mapa R03C inválido. Confirme os nós, triângulos e valores por elemento.') from exc
+
+
+def governing_rows(summary):
+    for name,pad in summary['pads'].items():
+        for (key,_,unit,_),label in zip(MAPS,('CAR','ELU','QP')):
+            value=pad[key]
+            yield [name,label,unit,value['value'],value.get('limit'),value.get('utilization'),
+                   value.get('case'),value.get('variant'),value.get('mesh')]
+
+
 def prepare_visuals(plan,analyses,regions,patches,*,mesh_label=None):
     if not analyses:raise ValueError('Missing analysis for memorandum')
     label=mesh_label if mesh_label is not None else max(analyses,key=lambda n:sum(len(c['analysis']['mesh'].faces) for c in analyses[n]['components']))
@@ -100,6 +132,7 @@ def write_memo(data,path):
     from reportlab.lib.pagesizes import A4,landscape
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.platypus import BaseDocTemplate,PageTemplate,Frame,NextPageTemplate,Paragraph,Spacer,Table,TableStyle,PageBreak
+    validate_maps(data['visuals'])
     vis=data['visuals'];summary=data['summary'];reg=data['regions'];ink=colors.HexColor('#253B4A');grey=colors.HexColor('#E9EEF0')
     doc=BaseDocTemplate(str(path),pagesize=A4,leftMargin=42,rightMargin=42,topMargin=46,bottomMargin=48,title='FootingsEC7 | Memória de estudo R03C',author=data.get('author',''))
     body=ParagraphStyle('body',fontName='Courier',fontSize=10,leading=15,textColor=ink,spaceAfter=7)
@@ -125,8 +158,11 @@ def write_memo(data,path):
     if basis.get('declared_generation_reference'):story.append(p('Origem declarada das combinações importadas: '+basis['declared_generation_reference']+' (não validada independentemente).'))
     page('02 | Implantação geral','landscape');story.append(_drawing(vis,width=740,height=365));story.append(p('Contornos cinzentos: vigas; preenchimento escuro: áreas de carga explicitamente fornecidas. Etiquetas próximas podem ser omitidas para evitar sobreposição.'))
     for i,(k,t,unit,cl) in enumerate(MAPS,3):
-        page(f'{i:02} | {t}');story.extend([p(f"Malha representada: {vis['mesh_label']} | Unidade: {unit}"),_drawing(vis,key=k,width=740,height=365),p('Envolvente por triângulo dos máximos nodais entre variantes da classe indicada. Não representa um único estado de equilíbrio. A tabela global inclui todas as malhas analisadas.')])
+        page(f'{i:02} | {t}');story.extend([p(f"Malha representada: {vis['mesh_label']} | Unidade: {unit}"),_drawing(vis,key=k,width=740,height=365),p('Envolvente de máximos nodais por triângulo. As cores indicam a escala relativa da malha. A última cor pode ocorrer abaixo do limite. O quadro global abrange todas as malhas.')])
     page('06 | Quadro global de fundações','portrait');table([['Sapata','B (m)','L (m)','h (m)','Lim. CAR (kPa)','CAR (kPa)','ELU (kPa)','QP (mm)']]+[[n,*[vis['pads'][n][k] for k in ('B','L','h')],r['pressure_CAR_kPa']['limit'],*[r[k]['value'] for k,*_ in MAPS]] for n,r in summary['pads'].items()],[89,46,46,46,74,68,68,68])
+    story.append(p('Valores condicionantes por fundação. A utilização compara o máximo com o limite introduzido.'))
+    table([['Fundação','Classe','Unid.','Máx.','Limite','Utiliz.','Caso','Variante','Malha'],
+           *governing_rows(summary)],[64,39,36,55,52,48,48,83,80],compact=True)
     for n,r in reg.items():
         page('Ficha | '+n);story.extend([p(f"Fundação física: {r['parent']} | h = {r['h_m']:.3f} m | área = {r['area_m2']:.3f} m2 | B/L físicas = {vis['pads'][r['parent']]['B']:.3f}/{vis['pads'][r['parent']]['L']:.3f} m"),_drawing(vis,region=n,height=205),p('Estado de triagem: '+STATUS.get(r['status'],r['status'])),p('Armadura selecionada para triagem: '+str(r.get('selected') or 'Nenhuma'))])
         if r.get('cage'):

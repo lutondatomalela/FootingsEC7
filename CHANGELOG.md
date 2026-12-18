@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0.1 — Relatórios R03C
+
+- PDF, Excel e HTML identificam o caso, a variante e a malha de cada máximo por fundação, com o limite adotado e a utilização.
+- Excel com larguras ajustadas, filtros e cabeçalhos de alto contraste. O HTML mantém o cabeçalho visível durante a leitura.
+- A consulta de mapas e a memória PDF rejeitam campos incompletos ou inconsistentes.
+- A pasta final só é criada após a exportação dos ficheiros. Uma falha permite repetir a exportação para o mesmo destino.
+- Mantêm-se o cálculo R03C e as exclusões da versão 3.0.0.
+
 ## 3.0.0 — R03C
 - Núcleo de análise baseado na metodologia R03C I: malha conformante, placas de espessura variável, contacto unilateral, interfaces distribuídas e recuperação nativa.
 - Triagem N–M, tensões e fendilhação, corte B e diagnósticos simplificados locais. Seleção de candidatos longitudinais em malhas comuns.

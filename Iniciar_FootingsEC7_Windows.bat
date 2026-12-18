@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 if not exist ".venv\footings-ready.txt" goto missing
-findstr /x /l /c:"FootingsEC7 3.0.0 base runtime ready" ".venv\footings-ready.txt" >nul
+findstr /x /l /c:"FootingsEC7 3.0.1 base runtime ready" ".venv\footings-ready.txt" >nul
 if errorlevel 1 goto missing
 if not exist ".venv\Scripts\python.exe" goto missing
 ".venv\Scripts\python.exe" -E -s -B FootingsEC7.py %*

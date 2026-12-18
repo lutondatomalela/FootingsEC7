@@ -1,4 +1,4 @@
-# FootingsEC7 v3.0.0 — Manual de utilização
+# FootingsEC7 v3.0.1 — Manual de utilização
 
 ## Instalação
 Consultar README_R03C.txt. O lançador Windows x64 exige Python 3.12 x64, dependências instaladas com hashes e motor OpenSeesPy separado. Não mover apenas o EXE. A primeira instalação requer acesso à Internet. O uso do motor depende dos termos do titular; não é redistribuído.
@@ -24,3 +24,9 @@ Análise elástica de cascas ASDShellT3 e vigas Timoshenko, contacto unilateral 
 
 ## Integridade e resolução de problemas
 Não substituir uma instalação anterior. Reinstalar dependências pelos scripts; usar Diagnosticar_OpenSeesPy_Windows.bat se o motor não arrancar. O registo da janela informa erros e cancelamento. Resultados parciais não devem ser usados. Consultar BUILD.json e SHA256SUMS.txt. O projeto e resultados permanecem locais. A distribuição contém apenas código próprio, recursos e exemplo sintético. Repositório original: https://github.com/lutondatomalela/FootingsEC7.
+
+## Consulta dos resultados na versão 3.0.1
+
+A tabela Condicionantes em Excel e HTML e o quadro global em PDF identificam a combinação, a variante e a malha de cada máximo. A utilização corresponde ao quociente entre o máximo e o limite introduzido. Consulte as três linhas por fundação para distinguir a pressão em serviço, a pressão em ELU e o assentamento quase permanente. Cada mapa usa a escala da malha indicada. A cor mais intensa pode ocorrer abaixo do limite.
+
+Se a exportação falhar, corrija a causa e repita para o mesmo destino novo. As pastas existentes continuam protegidas contra substituição.

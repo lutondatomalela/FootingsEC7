@@ -1,4 +1,4 @@
-"""Integrated FootingsEC7 v3.0.0 R03C study entry point. Never promotes design eligibility.
+"""Integrated FootingsEC7 v3.0.1 R03C study entry point. Never promotes design eligibility.
 Use explicit JSON settings for mesh levels, load patches, cages and limits.
 Outputs include a study memorandum, not an approved execution design.
 """
@@ -14,11 +14,11 @@ from .r03c_design_workflow import regions_from_pads,uniform_candidates,screen_de
 from .r03c_region_design import Layer,Cut
 from .r03c_section_resistance import Material
 from .r03c_output import summarize_analysis
-from .r03c_memo import prepare_visuals,write_memo
+from .r03c_memo import prepare_visuals,write_memo,governing_rows
 from .r03c_local_workflow import screen_interfaces,screen_contours,Contour
 
 
-SCOPE='FootingsEC7 v3.0.0 — análise elástica e verificações simplificadas no âmbito R03C. Os resultados de triagem não constituem aprovação integral EC2/EC7 nem autorização de execução.'
+SCOPE='FootingsEC7 v3.0.1 — análise elástica e verificações simplificadas no âmbito R03C. Os resultados de triagem não constituem aprovação integral EC2/EC7 nem autorização de execução.'
 
 
 def run_study(project,settings,progress=None):
@@ -75,7 +75,7 @@ def run_study(project,settings,progress=None):
     visuals=prepare_visuals(plan,analyses,regions,patches,mesh_label=settings.get('report_mesh_label'))
     action_basis=next(iter(analyses.values()))
     parameters={'Combinações ELU': 'C1/C2 importadas separadamente' if action_basis['policy']=='R03C_EXPLICIT_IMPORTED_C1_C2' else 'ELU genéricas reutilizadas em C1/C2','fck (MPa)':fck,'fyk (MPa)':fyk,'fcd (MPa)':mat.fcd,'fyd (MPa)':mat.fyd,'E concreto - secção (MPa)':mat.E,'Es (MPa)':mat.Es,'fct (MPa)':mat.fct,'Peso volúmico betão (kN/m3)':g['gamma_concrete'],'Peso volúmico aterro (kN/m3)':g['gamma_backfill'],'Atrito mu (hipótese)':soil['mu'],'kt (kN/m3)':soil['kt_kN_m3'],'Profundidade D (m)':g['D'],'Limite de espessura para aterro (m)':settings['fill_thickness_cap_m'],**limits}
-    return dict(program_version='3.0.0',action_basis=dict(policy=action_basis['policy'],declared_generation_reference=action_basis['action_generation_reference'],independent_da1_verified=False),generated_at=datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC'),visuals=visuals,parameters=parameters,variant_catalogue=design['variant_catalogue'],project_name=project.get('project_name',''),author=project.get('author',''),scope=SCOPE,design_eligible=False,da1_qualified=False,summary=summary,quantities=quantities,regions=region_summary,local=local,pending=['DA1 e resistência do terreno: dependem da proveniência das ações e parâmetros fornecidos','Punçoamento e regiões D: diagnóstico simplificado quando configurado','Excluídos: amarrações, sobreposições, arranques, compatibilidade executiva e resistência das vigas','Validação e aprovação do projeto: responsabilidade do projetista'])
+    return dict(program_version='3.0.1',action_basis=dict(policy=action_basis['policy'],declared_generation_reference=action_basis['action_generation_reference'],independent_da1_verified=False),generated_at=datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC'),visuals=visuals,parameters=parameters,variant_catalogue=design['variant_catalogue'],project_name=project.get('project_name',''),author=project.get('author',''),scope=SCOPE,design_eligible=False,da1_qualified=False,summary=summary,quantities=quantities,regions=region_summary,local=local,pending=['DA1 e resistência do terreno: dependem da proveniência das ações e parâmetros fornecidos','Punçoamento e regiões D: diagnóstico simplificado quando configurado','Excluídos: amarrações, sobreposições, arranques, compatibilidade executiva e resistência das vigas','Validação e aprovação do projeto: responsabilidade do projetista'])
 
 
 def _json_value(v):
@@ -113,27 +113,48 @@ def tables(data):
     out={'Fundações':p,'Vigas':b,'Armaduras':d,'Camadas':layers,'Verificações':checks,'Quantidades':q}
     for key,rows in [('Corte B',shear),('Interfaces',a),('Punçoamento',contours)]:
         if len(rows)>1:out[key]=rows
+    out['Condicionantes']=[['Fundação','Classe','Unidade','Máximo','Limite adotado','Utilização','Caso','Variante','Malha'],*governing_rows(data['summary'])]
     out.update({'Âmbito':[['Nota'],[data['scope']],*[[x] for x in data['pending']]]});return out
 
 
 def write_outputs(data,destination):
     """New directory only: JSON, HTML, XLSX and PDF study memorandum."""
+    from tempfile import TemporaryDirectory
+    dest=Path(destination)
+    if dest.exists() or dest.is_symlink():
+        raise FileExistsError(str(dest))
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    with TemporaryDirectory(dir=dest.parent,prefix='.r03c-') as tmp:
+        staging=Path(tmp)/'reports'
+        _write_reports(data,staging)
+        if dest.exists() or dest.is_symlink():
+            raise FileExistsError(str(dest))
+        staging.rename(dest)
+
+
+def _write_reports(data,dest):
     from openpyxl import Workbook
+    from openpyxl.utils import get_column_letter
     from openpyxl.cell import WriteOnlyCell
     from openpyxl.styles import Font,PatternFill
-    dest=Path(destination);dest.mkdir(parents=True,exist_ok=False)
+    dest.mkdir(parents=True,exist_ok=False)
     (dest/'R03C_resultados.json').write_text(json.dumps(_json_value(data),ensure_ascii=False,allow_nan=False,indent=2),encoding='utf-8')
-    ts=tables(data);esc=lambda x:html.escape('' if x is None else f'{x:.3f}' if isinstance(x,float) else str(x));doc=['<!doctype html><html lang="pt"><meta charset="utf-8"><style>body{font:14px/1.5 "Courier New",monospace;color:#222;margin:28px}h1{font-size:23px}h2{font-size:16px;margin-top:30px}table{border-collapse:collapse;font-size:12px;width:100%}td,th{padding:7px;border:1px solid #ccc;text-align:left}th{background:#e8e8e8}footer{margin-top:30px}a{color:inherit;text-decoration:none}</style><title>FootingsEC7 — Síntese R03C</title>','<h1>Síntese de resultados — R03C</h1><p>'+esc(data['project_name'])+' | '+esc(data['author'])+'</p><p>'+esc(data['scope'])+'</p>']
+    ts=tables(data);esc=lambda x:html.escape('' if x is None else f'{x:.3f}' if isinstance(x,float) else str(x));doc=['<!doctype html><html lang="pt"><meta charset="utf-8"><style>body{font:14px/1.5 "Courier New",monospace;color:#222;margin:28px}h1{font-size:23px}h2{font-size:16px;margin-top:30px}table{border-collapse:collapse;font-size:12px;width:100%}td,th{padding:7px;border:1px solid #ccc;text-align:left}th{background:#19354b;color:white;position:sticky;top:0}tbody tr:nth-child(even){background:#eff5f7}td{overflow-wrap:anywhere}footer{margin-top:30px}a{color:inherit;text-decoration:none}</style><title>FootingsEC7 — Síntese R03C</title>','<h1>Síntese de resultados — R03C</h1><p>'+esc(data['project_name'])+' | '+esc(data['author'])+'</p><p>'+esc(data['scope'])+'</p>']
     wb=Workbook(write_only=True)
     for title,rows in ts.items():
         doc.append('<h2>'+esc(title)+'</h2><table>');ws=wb.create_sheet(title);ws.freeze_panes='A2'
+        for col,header in enumerate(rows[0],1):
+            width=max((len(str(row[col-1])) for row in rows if len(row)>=col),default=0)
+            ws.column_dimensions[get_column_letter(col)].width=min(60,max(14,len(header)+4,width+3))
+        if len(rows)>1 and len(rows[0])>1:
+            ws.auto_filter.ref=f'A1:{get_column_letter(len(rows[0]))}{len(rows)}'
         for i,row in enumerate(rows):
             tag='th' if i==0 else 'td';doc.append('<tr>'+''.join('<'+tag+'>'+esc(x)+'</'+tag+'>' for x in row)+'</tr>');cells=[]
             for x in row:
                 c=WriteOnlyCell(ws,value=x)
                 if isinstance(x,str):c.data_type='s'
-                c.font=Font(name='Courier New',size=10,bold=i==0)
-                if i==0:c.fill=PatternFill('solid',fgColor='E8E8E8')
+                c.font=Font(name='Courier New',size=10,bold=i==0,color='FFFFFF' if i==0 else '19354B')
+                if i==0:c.fill=PatternFill('solid',fgColor='19354B')
                 if isinstance(x,float):c.number_format='0.000'
                 cells.append(c)
             ws.append(cells)

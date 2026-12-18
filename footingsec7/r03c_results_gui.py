@@ -26,6 +26,8 @@ def load_result(path):
     d=json.loads(Path(path).read_text(encoding='utf-8-sig'))
     if d.get('design_eligible') is not False or d.get('da1_qualified') is not False:
         raise ValueError('Ficheiro não identificado como estudo R03C não qualificado.')
+    from .r03c_memo import validate_maps
+    validate_maps(d.get('visuals'))
     vis=d['visuals'];summary=d['summary']
     if not vis['pads'] or set(vis['pads'])!=set(summary['pads']):
         raise ValueError('Cobertura de fundações incompleta.')
@@ -110,7 +112,7 @@ class ResultsWindow:
             for part in self.vis['parts']:
                 for face,value in zip(part['faces'],part['fields'][key]):
                     col=map_color(value,vmax);c.create_polygon(*[v for i in face for v in pt(*part['xy'][i])],fill=col,outline=col,width=.4)
-            self.legend.configure(text=f'Máximo representado: {vmax:.2f} {unit} | envolvente nodal')
+            self.legend.configure(text=f'Máximo representado: {vmax:.2f} {unit} | envolvente nodal · cores relativas ao máximo')
             for i,col in enumerate(PALETTE):
                 x=18+i*(width-36)/len(PALETTE);c.create_rectangle(x,height-34,x+(width-36)/len(PALETTE),height-24,fill=col,outline='')
             c.create_text(18,height-12,text='0',anchor='w');c.create_text(width-18,height-12,text=f'{vmax:.2f} {unit}',anchor='e')

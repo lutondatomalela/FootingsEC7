@@ -13,7 +13,7 @@ class StudyWindow:
         self.values={k:tk.StringVar(root,value=v) for k,v in [('project',str(project_path or '')),('settings',''),('output','')]}
         self.status=tk.StringVar(root,value='Selecionar os ficheiros de entrada.')
         panel=ttk.Frame(root,padding=18);panel.pack(fill='both',expand=True);panel.columnconfigure(1,weight=1);panel.rowconfigure(7,weight=1)
-        ttk.Label(panel,text='FootingsEC7 v3.0.0 | R03C',font=('Segoe UI',20,'bold')).grid(row=0,column=0,columnspan=3,sticky='w',pady=(0,8))
+        ttk.Label(panel,text='FootingsEC7 v3.0.1 | R03C',font=('Segoe UI',20,'bold')).grid(row=0,column=0,columnspan=3,sticky='w',pady=(0,8))
         ttk.Label(panel,text='Análise elástica, triagem resistente e memória de estudo. Não qualificado para execução.',wraplength=790).grid(row=1,column=0,columnspan=3,sticky='w',pady=(0,14))
         for row,key,label in [(2,'project','Projeto JSON'),(3,'settings','Configuração R03C JSON'),(4,'output','Nova pasta de resultados')]:
             ttk.Label(panel,text=label).grid(row=row,column=0,sticky='w',pady=5,padx=(0,10));ttk.Entry(panel,textvariable=self.values[key]).grid(row=row,column=1,sticky='ew',pady=5)
