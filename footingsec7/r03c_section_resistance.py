@@ -52,11 +52,15 @@ def service(h,y,As,mat,p,qp,*,cover,spacing,phi):
             or np.any(p[:,1]<0) or min(cover,spacing,phi)<=0 or spacing<100):raise ValueError('Invalid service inputs')
     B=1000.;E,ES,FCT=mat.E,mat.Es,mat.fct;t=y/h-.5;N=p[:,0]*1000;M=p[:,1]*1e6/h;target=np.c_[N,M];A=B*h
     aa=np.c_[N/(E*A+ES*As.sum()),M/(E*A/12+ES*np.sum(As*t*t))]
-    def calc(v):
+    def calc(v,*,tangent=True):
         a,b=v.T;root=np.clip(-a/np.where(abs(b)>1e-20,b,1e-20),-.5,.5);l=np.where(b>=0,-.5,root);r=np.where(b>=0,root,.5);flat=abs(b)<1e-18;l=np.where(flat,-.5,l);r=np.where(flat,np.where(a<0,.5,-.5),r)
-        i0=r-l;i1=(r*r-l*l)/2;i2=(r**3-l**3)/3;et=a[:,None]+b[:,None]*t;ft=ES*et-E*np.minimum(et,0);kt=ES-E*(et<0)
-        j00=E*A*i0+(kt*As).sum(1);j01=E*A*i1+(kt*As*t).sum(1);j11=E*A*i2+(kt*As*t*t).sum(1)
+        i0=r-l;i1=(r*r-l*l)/2;i2=(r**3-l**3)/3;et=a[:,None]+b[:,None]*t;ft=ES*et-E*np.minimum(et,0)
         f=np.c_[E*A*(a*i0+b*i1)+(ft*As).sum(1),E*A*(a*i1+b*i2)+(ft*As*t).sum(1)]
+        if tangent:
+            kt=ES-E*(et<0)
+            j00=E*A*i0+(kt*As).sum(1);j01=E*A*i1+(kt*As*t).sum(1);j11=E*A*i2+(kt*As*t*t).sum(1)
+        else:
+            j00=j01=j11=None
         return f,j00,j01,j11,et,l,r
     idx=np.arange(len(p))
     for _ in range(50):
@@ -65,12 +69,12 @@ def service(h,y,As,mat,p,qp,*,cover,spacing,phi):
         idx=idx[active];norm=norm[active];err=err[active];j00,j01,j11=j00[active],j01[active],j11[active];det=j00*j11-j01*j01
         if np.any(det<=0) or not np.isfinite(det).all():raise RuntimeError('Singular cracked section')
         step=np.c_[(j11*err[:,0]-j01*err[:,1])/det,(-j01*err[:,0]+j00*err[:,1])/det];fac=np.ones(len(idx));trial=aa[idx]-step
-        bad=np.flatnonzero(np.linalg.norm(calc(trial)[0]-target[idx],axis=1)>norm)
+        bad=np.flatnonzero(np.linalg.norm(calc(trial,tangent=False)[0]-target[idx],axis=1)>norm)
         for _ in range(16):
             if not len(bad):break
-            fac[bad]*=.5;trial[bad]=aa[idx[bad]]-fac[bad,None]*step[bad];bad=bad[np.linalg.norm(calc(trial[bad])[0]-target[idx[bad]],axis=1)>norm[bad]]
+            fac[bad]*=.5;trial[bad]=aa[idx[bad]]-fac[bad,None]*step[bad];bad=bad[np.linalg.norm(calc(trial[bad],tangent=False)[0]-target[idx[bad]],axis=1)>norm[bad]]
         aa[idx]=trial
-    f,_,_,_,et,l,r=calc(aa);res=np.linalg.norm(f-target,axis=1)
+    f,_,_,_,et,l,r=calc(aa,tangent=False);res=np.linalg.norm(f-target,axis=1)
     if not np.isfinite(res).all() or res.max()>=.05:raise RuntimeError('Cracked section equilibrium not demonstrated')
     sig=np.maximum(0,ES*et[:,0]);sigmax=np.maximum(0,ES*et.max(1));sigc=np.maximum(0,-E*np.minimum(aa[:,0]-.5*aa[:,1],aa[:,0]+.5*aa[:,1]))
     x=(r-l)*h;heff=np.maximum(1e-6,np.minimum(np.minimum(2.5*(cover+phi/2),(h-x)/3),h/2));rho=As[0]/(B*heff)

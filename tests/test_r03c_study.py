@@ -32,6 +32,15 @@ def test_study_real_engine(tmp_path):
     pdf=tmp_path/'results'/'R03C_memoria_estudo.pdf'
     assert pdf.read_bytes().startswith(b'%PDF') and pdf.stat().st_size>10000
     assert data['visuals']['mesh_label']=='m'
+    assert 'Desvio (µm)' in (tmp_path/'results'/'R03C_sintese.html').read_text(encoding='utf-8')
+    wb=load_workbook(tmp_path/'results'/'R03C_resultados.xlsx',read_only=True)
+    rows=list(wb['Verificações'].values)[1:]
+    wb.close()
+    assert len(rows)==20
+    for row in rows:
+        assert row[14]==pytest.approx(row[19]+row[20])
+        assert row[18]==pytest.approx(row[12]*1e6)
+        assert row[16]<row[17]
     assert len(data['regions']['P']['governing_by_mesh']['m']['detail']['two_sided_cuts'])==20
     assert not data['regions']['P']['governing_by_mesh']['m']['detail']['rejected_cuts']
 
@@ -53,3 +62,32 @@ def test_map_values_and_missing_class():
     comp['analysis']['variants'][2]['kind']='ELS_F'
     with pytest.raises(ValueError,match='Missing map load class'):
         prepare_visuals(plan,analyses,reg,{})
+
+
+def test_export_styles_and_literal_strings(tmp_path):
+    from footingsec7.r03c_study import _write_xlsx,_write_html
+    ts={'A & B':[['Nome','Valor'],['=1+2',1.25],['<teste>',3]]}
+    _write_xlsx(ts,tmp_path)
+    _write_html(dict(project_name='A',author='B',scope='C'),ts,tmp_path)
+    text=(tmp_path/'R03C_sintese.html').read_text(encoding='utf-8')
+    assert 'A &amp; B' in text and '&lt;teste&gt;' in text and '1.250' in text
+    wb=load_workbook(tmp_path/'R03C_resultados.xlsx')
+    ws=wb.active
+    assert ws.freeze_panes=='A2' and ws.auto_filter.ref=='A1:B3'
+    assert ws['A1'].font.bold and not ws['A2'].font.bold
+    assert ws['A2'].data_type=='s' and ws['A2'].value=='=1+2'
+    assert ws['B2'].number_format=='0.000' and ws['B3'].number_format=='General'
+    wb.close()
+
+
+def test_shared_nodes_keep_map_vertex_order():
+    from footingsec7.r03c_memo import _drawing
+    from reportlab.graphics.shapes import Polygon
+    wkt='POLYGON ((0 0, 2 0, 2 1, 0 1, 0 0))'
+    part=dict(xy=[[0,0],[2,0],[2,1],[0,1]],faces=[[0,1,2],[0,2,3]],fields={'q':[1,2]})
+    vis=dict(pads={'A':dict(polygon_wkt=wkt)},beams={},regions={},patches={},parts=[part])
+    drawing=_drawing(vis,key='q',width=246,height=165)
+    shapes=[s for s in drawing.contents if isinstance(s,Polygon)]
+    assert shapes[0].points==[23,38,223,38,223,138]
+    assert shapes[1].points==[23,38,223,138,23,138]
+    assert shapes[0].fillColor!=shapes[1].fillColor

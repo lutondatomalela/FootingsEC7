@@ -27,7 +27,10 @@ class ConfigWindow:
         self.patches=tk.BooleanVar(form,value=False);self.cages=tk.BooleanVar(form,value=True)
         ttk.Checkbutton(form,text='Propor áreas físicas a partir das secções declaradas no projeto (rever a classificação).',variable=self.patches).grid(row=len(FIELDS),column=0,columnspan=2,sticky='w',pady=6)
         ttk.Checkbutton(form,text='Gerar catálogo longitudinal simétrico, sem armadura transversal presumida.',variable=self.cages).grid(row=len(FIELDS)+1,column=0,columnspan=2,sticky='w')
-        ttk.Button(form,text='Gerar configuração para revisão',command=self.generate).grid(row=len(FIELDS)+2,column=0,columnspan=2,sticky='w',pady=10)
+        self.point_axes=tk.BooleanVar(form,value=False)
+        ttk.Checkbutton(form,text='Paredes com apoios pontuais independentes — assumir bx e ly nos eixos globais X e Y.',
+                        variable=self.point_axes).grid(row=len(FIELDS)+2,column=0,columnspan=2,sticky='w')
+        ttk.Button(form,text='Gerar configuração para revisão',command=self.generate).grid(row=len(FIELDS)+3,column=0,columnspan=2,sticky='w',pady=10)
         adv=ttk.Frame(book,padding=8);book.add(adv,text='Revisão e configuração avançada');self.book=book;self.adv=adv
         self.tree=ttk.Treeview(adv,columns=('type','value'),show='tree headings',selectmode='browse');self.tree.heading('#0',text='Parâmetro');self.tree.heading('type',text='Tipo');self.tree.heading('value',text='Valor');self.tree.column('#0',width=280);self.tree.column('type',width=75,stretch=False);self.tree.column('value',width=470)
         sy=ttk.Scrollbar(adv,command=self.tree.yview);self.tree.configure(yscrollcommand=sy.set);sy.pack(side='right',fill='y');self.tree.pack(fill='both',expand=True);self.tree.bind('<Double-1>',lambda _:self.edit())
@@ -39,7 +42,7 @@ class ConfigWindow:
     def generate(self):
         try:
             if self.data is not None and not messagebox.askyesno('Substituir configuração','Gerar de novo substitui a configuração em edição, incluindo refinamentos e candidatos especiais. Continuar?',parent=self.root):return
-            self.data=build_settings(self.project,{k:v.get() for k,v in self.fields.items()},generate_patches=self.patches.get(),generate_cages=self.cages.get());self.refresh();self.book.select(self.adv)
+            self.data=build_settings(self.project,{k:v.get() for k,v in self.fields.items()},generate_patches=self.patches.get(),generate_cages=self.cages.get(),point_axes_global=self.point_axes.get());self.refresh();self.book.select(self.adv)
             messagebox.showinfo('Revisão','Rever os parâmetros e áreas físicas de carga. Para malhas adicionais, partições, reforços e contornos, utilizar a árvore de configuração. Não são inferidos apoios de parede a partir dos IDs dos nós.',parent=self.root)
         except Exception as exc:messagebox.showerror('Configuração R03C',str(exc),parent=self.root)
 

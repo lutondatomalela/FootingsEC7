@@ -6,7 +6,7 @@ from math import ceil
 import numpy as np
 import shapely as s
 from shapely.geometry import Polygon,box,LineString
-from .r03c_region_design import Cut,depth,extend_cuts,check_region
+from .r03c_region_design import Cut,depth,extend_cuts,check_region,_CutCache
 
 
 def seed_cuts(polygon, *, origin, angle_deg, d_m, load_geometries):
@@ -76,10 +76,11 @@ def select_longitudinal(fields, classes, candidates, material, *, polygon, origi
         except ValueError as exc:records[name]=dict(status='rejected_input',reason=str(exc))
     if len(unique)>max_cuts:raise ValueError('Common physical cut budget exceeded')
     common=[Cut(i+1,c.direction,c.x,c.lo,c.hi) for i,c in enumerate(unique.values())]
+    cache=_CutCache()
     for name,(cage,area,minimum) in eligible.items():
         checks={};worst=None;ok=True
         for mesh,field in fields.items():
-            try:r=check_region(field,common,cage,classes,material,load_union=load_union,fck=fck,asw_by_direction=asw_by_direction,limits=limits,allow_rejected=True)
+            try:r=check_region(field,common,cage,classes,material,load_union=load_union,fck=fck,asw_by_direction=asw_by_direction,limits=limits,allow_rejected=True,_cache=cache)
             except (ValueError,RuntimeError) as exc:
                 checks[mesh]=dict(status='rejected',reason=str(exc));ok=False;continue
             util=max(v['utilization'] for v in r['faces'].values());worst=util if worst is None else max(worst,util);ok=ok and r['complete_cut_screening'] and util<=1

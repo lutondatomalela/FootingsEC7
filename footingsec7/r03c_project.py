@@ -76,24 +76,65 @@ def reference_variants(project, *, elu_selection):
 
 
 def analyze_project(project, options, *, elu_selection, fill_thickness_cap_m,
-                    standalone_properties=None, progress=None):
-    """Analyze all connected components in sequence. Returns only on success.
+                    standalone_properties=None, progress=None, workers=1):
+    """Analyze independent components. Returns only on success.
     Caller supplies mesh controls and reference backfill cap explicitly.
     No archive fields or case-number inference. No design approval.
     """
+    return _analyze_project(project, options, elu_selection=elu_selection,
+        fill_thickness_cap_m=fill_thickness_cap_m, standalone_properties=standalone_properties,
+        progress=progress, cache={}, workers=workers)
+
+
+def _analyze_project(project, options, *, elu_selection, fill_thickness_cap_m,
+                     standalone_properties, progress, cache, workers=1):
+    """Cache scope is one study with fixed project, properties and action policy."""
     plan=read_registry(project,standalone_properties=standalone_properties)
     opts=tuple(options);by_names={o.names:o for o in opts}
     if len(by_names)!=len(opts) or set(by_names)!={tuple(n) for n in plan.components}:
         raise ValueError('One explicit mesh configuration per component is required')
     cases,variants=reference_variants(project,elu_selection=elu_selection)
-    soil=project['independent_mef_settings'];g=project['geometry']
+    if type(workers) is not int or workers<1:
+        raise ValueError('workers must be a positive integer')
+    ordered=[by_names[tuple(names)] for names in plan.components]
+    def key(o):
+        return o,repr(o)
+    pending=[o for o in ordered if key(o) not in cache]
+    common=(project,cases,variants,fill_thickness_cap_m,standalone_properties)
+    if workers>1 and len(pending)>1:
+        from concurrent.futures import ProcessPoolExecutor, as_completed
+        from multiprocessing import get_context
+        # OpenSees owns process-global state. Never share it between threads.
+        with ProcessPoolExecutor(max_workers=min(workers,len(pending)),
+                                 mp_context=get_context('spawn')) as pool:
+            jobs={pool.submit(_solve_component,o,*common):o for o in pending}
+            try:
+                for future in as_completed(jobs):
+                    o=jobs[future]
+                    cache[key(o)]=future.result()
+                    if progress is not None:
+                        progress(o.names,len(variants),len(variants))
+            finally:
+                for job in jobs:
+                    job.cancel()
+    else:
+        for o in pending:
+            cache[key(o)]=_solve_component(o,*common,progress=progress)
     components=[]
-    for names in plan.components:
-        o=by_names[tuple(names)]
-        ref=shapely.from_wkt(o.refinement_wkt) if o.refinement_wkt is not None else None
-        def notify(i,n):
-            if progress is not None:progress(tuple(names),i,n)
-        r=analyze_component(project,names,cases,variants,step=o.step,soil_kt=soil['kt_kN_m3'],soil_mu=soil['mu'],concrete_weight=g['gamma_concrete'],fill_pressure=lambda m:reference_fill(m.thickness,unit_weight=g['gamma_backfill'],depth=g['D'],thickness_cap=fill_thickness_cap_m),refinement=ref,grid_shift=o.grid_shift,single_divisions=o.single_divisions,standalone_properties=standalone_properties,progress=notify,recovery_cases=o.recovery_cases)
-        components.append(dict(names=tuple(names),analysis=r))
+    for o in ordered:
+        if o not in pending and progress is not None:
+            progress(o.names,len(variants),len(variants))
+        components.append(dict(names=o.names,analysis=cache[key(o)]))
     explicit=project['reaction_table']['ec7_mode']=='explicit_da1'
     return dict(components=components,source_cases=cases,variants=variants,policy='R03C_EXPLICIT_IMPORTED_C1_C2' if explicit else 'R03C_PRECOMBINED_REUSED_C1_C2',action_generation_reference=str(project['reaction_table'].get('da1_generation_reference') or '') if explicit else '',da1_qualified=False,design_eligible=False)
+
+
+def _solve_component(o,project,cases,variants,fill_thickness_cap_m,standalone_properties,progress=None):
+    names=list(o.names)
+    soil=project['independent_mef_settings']
+    g=project['geometry']
+    ref=shapely.from_wkt(o.refinement_wkt) if o.refinement_wkt is not None else None
+    def notify(i,n):
+        if progress is not None:
+            progress(o.names,i,n)
+    return analyze_component(project,names,cases,variants,step=o.step,soil_kt=soil['kt_kN_m3'],soil_mu=soil['mu'],concrete_weight=g['gamma_concrete'],fill_pressure=lambda m:reference_fill(m.thickness,unit_weight=g['gamma_backfill'],depth=g['D'],thickness_cap=fill_thickness_cap_m),refinement=ref,grid_shift=o.grid_shift,single_divisions=o.single_divisions,standalone_properties=standalone_properties,progress=notify,recovery_cases=o.recovery_cases)

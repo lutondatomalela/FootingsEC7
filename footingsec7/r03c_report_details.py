@@ -47,6 +47,9 @@ def face_checks(data,region):
                 if not isfinite(value) or not 0<=i<len(cat):raise ValueError('Invalid longitudinal report evidence')
                 case,kind,tag,factor=cat[i]
                 row=dict(face=face,check=label,unit=unit,value=value,limit=float(limit),utilization=value/limit,case=case,kind=kind,tag=tag,mesh=mesh,cut=q['cut'],trace_offset_m=q.get('trace_offset_m',0.),N=q['N'],M=q['M'])
+                for field in ('station_m','lo_m','hi_m','M_before','M_shift','V_shift','B_width_m'):
+                    row[field]=q.get(field)
+                row['offset_um']=q['trace_offset_m']*1e6 if 'trace_offset_m' in q else None
                 if best is None or row['utilization']>best['utilization']:best=row
             if best is not None:out.append(best)
     return out

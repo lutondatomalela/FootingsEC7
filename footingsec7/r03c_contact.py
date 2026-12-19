@@ -68,6 +68,10 @@ class ContactSystem:
         G,A,kt,ks,mu = self.G,self.A,self.kt,self.ks,self.mu
         x,y,w,z,t,r = self.contact(u)
         active=w<0; slip=(t<1-1e-10)&active; stick=active&~slip
+        if not np.any(slip):
+            # With no sliding points all four coupling terms vanish exactly.
+            horizontal=kt*active
+            return (self.S+self.mk([horizontal,horizontal,ks*active])).tocsc()
         ux=x/np.maximum(r,1e-30); uy=y/np.maximum(r,1e-30)
         dxx=kt*(stick+slip*t*(1-ux**2)); dyy=kt*(stick+slip*t*(1-uy**2)); dxy=-kt*slip*t*ux*uy
         J=self.S+self.mk([dxx,dyy,ks*active])

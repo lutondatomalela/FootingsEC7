@@ -29,7 +29,7 @@ internal static class Launcher
     {
         bool smoke = (args.Length == 2 &&
             (args[0] == "--runtime-smoke" || args[0] == "--runtime-smoke-no-engine")) ||
-            (args.Length == 4 && args[0] == "--r03c-study");
+            (args.Length > 0 && args[0] == "--r03c-study");
         try
         {
             string root = AppDomain.CurrentDomain.BaseDirectory;
@@ -38,7 +38,7 @@ internal static class Launcher
             string python = Path.Combine(venv, "Scripts", smoke ? "python.exe" : "pythonw.exe");
             string script = Path.Combine(root, "FootingsEC7.py");
             if (!File.Exists(ready) || !File.Exists(python) || !File.Exists(script) ||
-                File.ReadAllText(ready).Trim() != "FootingsEC7 3.0.1 base runtime ready")
+                File.ReadAllText(ready).Trim() != "FootingsEC7 3.0.2 base runtime ready")
             {
                 if (!smoke) MessageBox.Show(
                     "Extraia todos os ficheiros e execute Instalar_FootingsEC7_Windows.bat. " +

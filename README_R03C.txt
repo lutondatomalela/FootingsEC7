@@ -1,4 +1,4 @@
-FOOTINGSEC7 v3.0.1 | BASE R03C
+FOOTINGSEC7 v3.0.2 | BASE R03C
 
 Distribuição Windows x64. O executável é um lançador, não um binário
 autónomo. Python 3.12 x64 e OpenSeesPy são instalados separadamente.

@@ -72,3 +72,111 @@ def test_reference_project_catalogue_and_run():
     r=analyze_project(p,[MeshOptions(('P',),.3,single_divisions=8)],**kw)
     assert len(r['components'])==1 and r['components'][0]['analysis']['unique_solves']==2
     assert not r['da1_qualified'] and not r['design_eligible']
+    from footingsec7.r03c_project import _analyze_project
+    from dataclasses import replace
+    cache={}
+    def compute(opt):
+        return _analyze_project(p,[opt],cache=cache,progress=None,**kw)['components'][0]['analysis']
+    opt=MeshOptions(('P',),.3,single_divisions=8,recovery_cases=(0,))
+    base=compute(opt)
+    assert compute(replace(opt)) is base
+    assert compute(replace(opt,single_divisions=9)) is not base
+    assert compute(replace(opt,recovery_cases=(1,))) is not base
+    with pytest.raises(ValueError):
+        compute(replace(opt,recovery_cases=(False,)))
+    assert len(cache)==3
+
+
+def test_recovery_reuses_only_exact_translated_triangles(monkeypatch):
+    ops=pytest.importorskip('openseespy.opensees')
+    from footingsec7.r03c_recovery import recover
+    tri=np.array([[0.,0.],[1.,0.],[0.,1.]])
+    xy=np.vstack([tri,tri+2,tri+4,tri*1.0000000001,tri@np.array([[0.,1.],[-1.,0.]])])
+    faces=np.arange(15).reshape(5,3)
+    h=np.array([.5,.5,.6,.5,.5])
+    u=np.random.default_rng(42).normal(size=(3,15,6))*1e-5
+    kw=dict(E=33e6,nu=.2,force_cases=(0,2),batch_size=2)
+    ref=[recover(xy,[face],[th],u,**kw) for face,th in zip(faces,h)]
+    original=ops.element
+    shells=[]
+    def record(kind,*args):
+        if kind=='ASDShellT3':
+            shells.append(kind)
+        return original(kind,*args)
+    monkeypatch.setattr(ops,'element',record)
+    actual=recover(xy,faces,h,u,**kw)
+    assert len(shells)==4
+    for i,arr in enumerate(actual):
+        np.testing.assert_array_equal(arr,np.concatenate([r[i] for r in ref],axis=1))
+
+
+def test_contact_failure_reports_mesh_without_retry(monkeypatch):
+    from footingsec7.r03c_contact import ContactSystem
+    calls=[]
+    def fail(*args):
+        calls.append(True)
+        raise RuntimeError('Contact did not converge')
+    monkeypatch.setattr(ContactSystem,'solve',fail)
+    with pytest.raises(RuntimeError,match=r'a/test: Contact did not converge.*Grupo P.*128 triângulos.*176[.]777 mm'):
+        run(project())
+    assert len(calls)==1
+
+
+def test_tangent_stick_open_and_slide():
+    import scipy.sparse as sp
+    from footingsec7.r03c_contact import ContactSystem
+    eye=sp.eye(6,format='csr')
+    g=[eye[i::3] for i in range(3)]
+    system=ContactSystem(eye,[1,2],g,np.zeros((2,3)),kz=10,kt=4,mu=.5)
+    for x in (.1,2.):
+        u=np.array([x,.1,-1.,.2,.3,1.])
+        def r(v):
+            return system.residual(v,np.zeros(6))
+        fd=np.column_stack([(r(u+d)-r(u-d))/2e-6 for d in np.eye(6)*1e-6])
+        np.testing.assert_allclose(system.tangent(u).toarray(),fd,atol=1e-8)
+
+
+def test_parallel_components_preserve_order_and_results():
+    pytest.importorskip('openseespy.opensees')
+    from footingsec7.r03c_project import MeshOptions, analyze_project
+    p=project()
+    p['geometry']=dict(gamma_concrete=25,gamma_backfill=18,D=1)
+    p['independent_mef_settings']=dict(kt_kN_m3=10000,mu=.5)
+    p['node_coordinates']['2']=dict(x=6,y=0)
+    p['foundation_registry'].append(dict(p['foundation_registry'][0],name='Q',nodes=['2']))
+    table=p['reaction_table']
+    table['rows'].append(dict(table['rows'][0],node='2',FZ=500))
+    table.update(ec7_mode='all_both',fz_compression_sign='positive',
+                 invert_transverse_and_moments=True,sls_cases='',
+                 sls_frequent_cases='',sls_quasi_permanent_cases='')
+    opts=[MeshOptions((n,),.3,single_divisions=6,recovery_cases=(0,)) for n in ('Q','P')]
+    kw=dict(elu_selection='a',fill_thickness_cap_m=.6,
+            standalone_properties=dict(Ecm_MPa=33000,nu=.2,ks_kN_m3=16000))
+    for bad in (0,-1,True,1.5):
+        with pytest.raises(ValueError,match='workers'):
+            analyze_project(p,opts,workers=bad,**kw)
+    seq=analyze_project(p,opts,**kw)
+    events=[]
+    par=analyze_project(p,opts,workers=2,progress=lambda *e:events.append(e),**kw)
+    assert sorted(events)==[(('P',),3,3),(('Q',),3,3)]
+    for a,b in zip(seq['components'],par['components'],strict=True):
+        assert a['names']==b['names']
+        for field in ('u','stress','variants','force_audit'):
+            np.testing.assert_equal(a['analysis'][field],b['analysis'][field])
+
+
+def test_boundary_pressure_peak_interpolates_clipped_edge():
+    from types import SimpleNamespace
+    from shapely.geometry import box
+    from footingsec7.r03c_geometry import Transfer
+    from footingsec7.r03c_analysis import _boundary_samples,_max_compression
+    xy=np.array([[0.,0.],[1.,0.],[1.,1.],[0.,1.]])
+    whole=box(0,0,1,1)
+    t=Transfer(SimpleNamespace(xy=xy,faces=np.array([[0,1,2],[0,2,3]]),polygons={'P':whole}))
+    z=-.01*xy[:,0]
+    half=_boundary_samples(t,box(0,0,.5,1))
+    assert _max_compression(z,xy[:,0]<=.5,half)==pytest.approx(.005)
+    assert _max_compression(-z,xy[:,0]<=.5,half)==0.
+    full=_boundary_samples(t,whole)
+    assert len(full[0])==0
+    assert _max_compression(z,np.ones(4,bool),full)==pytest.approx(.01)

@@ -1,6 +1,7 @@
 """Concomitant reference strip checks for explicitly specified cuts and cages.
 The output is a screening record, not a certificate of shell or D-region resistance.
 """
+from copy import deepcopy
 from dataclasses import dataclass
 from math import pi, sqrt, ceil
 import numpy as np
@@ -70,7 +71,43 @@ def extend_cuts(base, polygon, *, origin, angle_deg, load_geometries, d_m):
     return base
 
 
-def check_region(field,cuts,cage,classes,material,*,load_union,fck,asw_by_direction,limits,allow_rejected=False):
+class _CutCache:
+    """One search only: fixed fields, common cuts, actions and load footprint."""
+    def __init__(self):
+        self.items={}
+        self.checks={}
+        self.remaining=64*1024**2
+
+    def add(self,key,value):
+        demands,shear,rejected,two_sided,traces=value
+        size=sum(a.nbytes for a in demands)+shear.nbytes+512+256*(len(rejected)+len(two_sided))
+        size+=sum(m.nbytes+v.nbytes+512 for _,m,v,_,_ in traces.values())
+        if size<=self.remaining:
+            self.items[key]=value
+            self.remaining-=size
+
+
+def _collect(field,cuts,direction,dr,elu,ids,outer,allow_rejected):
+    rejected=[];two_sided=[]
+    demands=[[],[]];shears=[];sources={}
+    for c in cuts:
+        if c.direction!=direction:continue
+        try:traces=field.cut_traces(direction,c.x,c.lo,c.hi,d_region=dr,elu=elu,outer_depths_mm=outer)
+        except ValueError as exc:
+            if not allow_rejected:raise
+            rejected.append(dict(cut=c.identifier,reason=str(exc)));continue
+        if len(traces)==2:two_sided.append(c.identifier)
+        for offset,r in traces:
+            sources[c.identifier,offset]=(c,r['moment'],r['shear'],r['b_valid'],r['b_width'])
+            for i in range(2):
+                demands[i].append(np.vstack([np.c_[r[k],r['shifted_moment'][:,i],ids,np.full(len(ids),c.identifier),np.full(len(ids),offset)] for k in ('normal_plus','normal_minus')]))
+            if r['b_valid']:shears.append(np.c_[r['shear'][elu],r['tension'][elu],ids[elu],np.full(elu.sum(),c.identifier),np.full(elu.sum(),offset)])
+    if not all(demands):raise ValueError('No valid physical cuts in direction '+direction)
+    q=np.concatenate(shears) if shears else np.empty((0,5))
+    return tuple(np.concatenate(rows) for rows in demands),q,rejected,two_sided,sources
+
+
+def check_region(field,cuts,cage,classes,material,*,load_union,fck,asw_by_direction,limits,allow_rejected=False,_cache=None):
     """Evaluate all supplied cuts and variants; keep governing index and cut ID.
     ELU and CAR/QP must be explicitly classified. B shear screening is separate
     from local D-region and punching resistance. Missing B cuts stay unavailable.
@@ -85,34 +122,50 @@ def check_region(field,cuts,cage,classes,material,*,load_union,fck,asw_by_direct
     result={};shear={};rejected=[];two_sided=[]
     for direction in 'XY':
         names=[direction+' inf',direction+' sup'];bs=[tuple(cage[n]) for n in names];ab,zb=layers(bs[0],H);at,zt=layers(bs[1],H)
-        demands=[[],[]];shears=[]
-        for c in cuts:
-            if c.direction!=direction:continue
-            try:traces=field.cut_traces(direction,c.x,c.lo,c.hi,d_region=dr,elu=elu,outer_depths_mm=[zb[0],zt[0]])
-            except ValueError as exc:
-                if not allow_rejected:raise
-                rejected.append(dict(cut=c.identifier,reason=str(exc)));continue
-            if len(traces)==2:two_sided.append(c.identifier)
-            for offset,r in traces:
-                for i in range(2):
-                    demands[i].append(np.vstack([np.c_[r[k],r['shifted_moment'][:,i],ids,np.full(len(ids),c.identifier),np.full(len(ids),offset)] for k in ('normal_plus','normal_minus')]))
-                if r['b_valid']:shears.append(np.c_[r['shear'][elu],r['tension'][elu],ids[elu],np.full(elu.sum(),c.identifier),np.full(elu.sum(),offset)])
-        if not all(demands):raise ValueError('No valid physical cuts in direction '+direction)
+        outer=(zb[0],zt[0])
+        key=(id(field),direction,min(depths.values()),outer)
+        cached=None if _cache is None else _cache.items.get(key)
+        if cached is None:
+            cached=_collect(field,cuts,direction,dr,elu,ids,outer,allow_rejected)
+            if _cache is not None:
+                _cache.add(key,cached)
+        demands,q,failed,both,sources=cached
+        rejected.extend(dict(item) for item in failed)
+        two_sided.extend(both)
+        # Only identical layers on both faces of this direction may share
+        # resistance checks. The cut key includes the cage-dependent D zone.
+        check_key=(key,tuple(bs))
+        if _cache is not None and check_key in _cache.checks:
+            faces,shear[direction]=deepcopy(_cache.checks[check_key])
+            result.update(faces)
+            continue
         d=min(depths[n] for n in names);rho=min(.02,min(ab.sum(),at.sum())/(1000*d));k=min(2,1+sqrt(200/d))
         vrmax=.9*d*.6*(1-fck/250)*material.fcd/2
-        if shears:
-            q=np.concatenate(shears);vrd=np.maximum(0,(max(.035*k**1.5*sqrt(fck),.12*k*(100*rho*fck)**(1/3))-.15*q[:,1]/H)*d);vrs=asw_by_direction[direction]*.9*d*material.fyd/1e6
+        if len(q):
+            vrd=np.maximum(0,(max(.035*k**1.5*sqrt(fck),.12*k*(100*rho*fck)**(1/3))-.15*q[:,1]/H)*d);vrs=asw_by_direction[direction]*.9*d*material.fyd/1e6
             def gov(values):
                 i=int(np.argmax(values));return dict(value=float(values[i]),variant=int(q[i,2]),cut=int(q[i,3]),trace_offset_m=float(q[i,4]))
             shear[direction]=dict(VEd=gov(q[:,0]),strut=gov(q[:,0]/vrmax),unreinforced=gov(q[:,0]/np.maximum(vrd,1e-9)),reinforced=gov(q[:,0]/vrs) if vrs>0 else None,status='screening')
         else:shear[direction]=dict(status='no_B_section')
         for i,n in enumerate(names):
             aa,zz,ao,zo=(ab,zb,at,zt) if i==0 else (at,zt,ab,zb)
-            Y=np.r_[H-zz,zo];A=np.r_[aa,ao];p=np.concatenate(demands[i]);ix=p[:,2].astype(int);U=p[elu[ix]];S=p[sls[ix]];Q=qp[S[:,2].astype(int)];outer=bs[i][0]
+            Y=np.r_[H-zz,zo];A=np.r_[aa,ao];p=demands[i];ix=p[:,2].astype(int);U=p[elu[ix]];S=p[sls[ix]];Q=qp[S[:,2].astype(int)];outer=bs[i][0]
             u,_,valid=interaction(H,Y,A,material,U[:,:2]);v=service(H,Y,A,material,S[:,:2],Q,cover=outer.depth_mm-outer.phi_mm/2,spacing=outer.spacing_mm,phi=outer.phi_mm)
             def gov(values,rows):
-                j=int(np.argmax(values));return dict(value=float(values[j]),variant=int(rows[j,2]),cut=int(rows[j,3]),trace_offset_m=float(rows[j,4]),N=float(rows[j,0]),M=float(rows[j,1]))
+                j=int(np.argmax(values))
+                variant,cut,offset=int(rows[j,2]),int(rows[j,3]),float(rows[j,4])
+                c,m,v,valid_b,width=sources[cut,offset]
+                before=float(m[variant,i])
+                final=float(rows[j,1])
+                return dict(value=float(values[j]),variant=variant,cut=cut,trace_offset_m=offset,
+                            N=float(rows[j,0]),M=final,station_m=float(c.x),lo_m=float(c.lo),hi_m=float(c.hi),
+                            M_before=before,M_shift=final-before,
+                            V_shift=float(v[variant]) if valid_b and elu[variant] else None,
+                            B_width_m=float(width) if valid_b else None)
             checks=dict(NM=gov(u,U),sigma_c_C=gov(v['sigma_c'][~Q],S[~Q]),sigma_c_QP=gov(v['sigma_c'][Q],S[Q]),sigma_s_C=gov(v['sigma_s'][~Q],S[~Q]),wk_QP=gov(v['wk'][Q],S[Q]))
             util=max(checks['NM']['value'],*(checks[key]['value']/limit for key,limit in limits.items()))
             result[n]=dict(checks=checks,utilization=util,As_mm2_m=float(aa.sum()),invalid_NM_states=int((~valid).sum()),max_service_residual=float(v['residual'].max()),states=len(U)+len(S))
+        if _cache is not None and key in _cache.items and _cache.remaining>=16384:
+            _cache.checks[check_key]=({n:result[n] for n in names},shear[direction])
+            _cache.remaining-=16384
     return dict(faces=result,shear=shear,rejected_cuts=rejected,two_sided_cuts=two_sided,design_eligible=False,complete_cut_screening=not rejected)

@@ -16,10 +16,20 @@ def test_two_sided_shared_edge_keeps_both_demands():
     with pytest.raises(CutOverlapError):f.cut('X',0,.1,.9,**kw)
     a=f.cut_traces('X',0,.1,.9,**kw);assert [v[0] for v in a]==[-1e-6,1e-6]
     assert [v[1]['moment'][0,0] for v in a]==pytest.approx([100,200])
+    f.local[:,:,6]=100
     q=check_region(f,[Cut(1,'X',0,.1,.9),Cut(2,'Y',.6,-.9,.9)],cage(),['ELU','ELS_C','ELS_QP'],MAT,load_union=GeometryCollection(),fck=30,asw_by_direction={'X':0,'Y':0},limits=LIMITS)
     assert q['two_sided_cuts']==[1] and q['complete_cut_screening']
     assert q['faces']['X inf']['checks']['NM']['trace_offset_m']==1e-6
-    assert q['faces']['X inf']['checks']['NM']['M']==pytest.approx(200)
+    checks=q['faces']['X inf']['checks']
+    nm=checks['NM']
+    assert (nm['station_m'],nm['lo_m'],nm['hi_m'])==(0,.1,.9)
+    assert nm['M_before']==pytest.approx(200)
+    assert nm['V_shift']==pytest.approx(100)
+    assert nm['B_width_m']==pytest.approx(.8)
+    assert nm['M_shift']==pytest.approx(.45*(.6-cage()['X inf'][0].depth_mm/1000)*100)
+    assert nm['M']==pytest.approx(nm['M_before']+nm['M_shift'])
+    for key in ('sigma_c_C','wk_QP'):
+        assert checks[key]['M_shift']==0 and checks[key]['V_shift'] is None
 
 
 def test_duplicate_cell_remains_rejected():

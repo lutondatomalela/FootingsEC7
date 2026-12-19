@@ -50,6 +50,18 @@ def map_color(value,maximum):
     return PALETTE[min(len(PALETTE)-1,int(value/max(maximum,1e-12)*len(PALETTE)))]
 
 
+def governing_rows(data, region):
+    """Reuse the report envelope. Older exports may lack the trace or the catalogue."""
+    from .r03c_report_details import face_checks
+    if not data.get('variant_catalogue') or not data.get('parameters'):
+        return []
+    checks = sorted(face_checks(data, region), key=lambda r: r['utilization'], reverse=True)
+    return [(r['face'], r['check'], f"{100*r['utilization']:.2f} %", r['case'],
+             r['tag'], r['mesh'], r['cut'], r['N'], r['M'], r['M_before'], r['M_shift'],
+             r['V_shift'], r['B_width_m'], r['station_m'], r['lo_m'], r['hi_m'],
+             r['offset_um'], r['value'], r['limit'], r['unit']) for r in checks]
+
+
 class ResultsWindow:
     def __init__(self,parent,data):
         self.data=data;self.vis=data['visuals'];self.root=tk.Toplevel(parent)
@@ -76,19 +88,63 @@ class ResultsWindow:
             util=max((x['utilization'] for x in r.get('governing_by_mesh',{}).values()),default=None)
             regions.append((n,r['parent'],r['h_m'],STATUS.get(r['status'],r['status']),r.get('selected') or '',util))
         self._table(book,'Armaduras',('Região','Fundação','h (m)','Estado','Candidato','Util. max.'),regions)
+        self._checks(book)
         q=data['quantities'];self._table(book,'Medições',('Categoria','Escavação (m³)','Regularização (m³)','Betão (m³)','Cofragem (m²)'),[(n,*(q[k][j] for j in ('excavation_m3','blinding_m3','concrete_m3','formwork_m2'))) for k,n in [('pad','Sapatas'),('beam','Vigas'),('total','Total')]])
         scope=ttk.Frame(book,padding=12);book.add(scope,text='Âmbito')
         ttk.Label(scope,text=data['scope'],wraplength=680,justify='left').pack(anchor='w')
         for p in data['pending']:ttk.Label(scope,text='• '+p,wraplength=680).pack(anchor='w',pady=4)
         self.redraw()
 
+    def _checks(self,book):
+        frame=ttk.Frame(book,padding=8)
+        book.add(frame,text='Verificações')
+        frame.columnconfigure(0,weight=1)
+        frame.rowconfigure(1,weight=1)
+        line=ttk.Frame(frame)
+        line.grid(row=0,column=0,sticky='ew',pady=(0,8))
+        ttk.Label(line,text='Região').pack(side='left')
+        names=list(self.data['regions'])
+        self.region=ttk.Combobox(line,values=names,state='readonly',width=20)
+        self.region.pack(side='left',padx=8)
+        self.check_status=ttk.Label(line,wraplength=440)
+        self.check_status.pack(side='left')
+        columns=('Face','Verificação','Utilização','Caso','Variante','Malha','Secção',
+                 'N (kN/m)','M (kNm/m)','M inicial (kNm/m)','ΔM (kNm/m)','V de ΔM (kN/m)',
+                 'Largura B (m)','Posição (m)','Início (m)','Fim (m)','Desvio (µm)',
+                 'Valor','Limite','Unidade')
+        self.check_tree=self._grid(frame,columns,[],1)
+        self.check_tree.column(1,width=210)
+        self.region.bind('<<ComboboxSelected>>',self._refresh_checks)
+        if names:
+            self.region.current(0)
+            self._refresh_checks()
+
+    def _refresh_checks(self,event=None):
+        tree=self.check_tree
+        if tree.get_children():
+            tree.delete(*tree.get_children())
+        try:
+            rows=governing_rows(self.data,self.region.get())
+        except (ValueError,TypeError,KeyError,IndexError):
+            self.check_status.configure(text='Dados de verificação inválidos ou incompletos.')
+            return
+        for row in rows:
+            tree.insert('', 'end',values=tuple('—' if x is None else f'{x:.3f}' if isinstance(x,float) else x for x in row))
+        tree.xview_moveto(0)
+        tree.yview_moveto(0)
+        self.check_status.configure(text=(f'{len(rows)} verificações longitudinais por utilização decrescente'
+                                          if rows else 'Sem verificações longitudinais disponíveis nesta região.'))
+
     def _table(self,book,title,columns,rows):
         f=ttk.Frame(book,padding=8);book.add(f,text=title);f.rowconfigure(0,weight=1);f.columnconfigure(0,weight=1)
+        return self._grid(f,columns,rows,0)
+
+    def _grid(self,f,columns,rows,grid_row):
         tree=ttk.Treeview(f,columns=tuple(range(len(columns))),show='headings',selectmode='browse')
         for i,n in enumerate(columns):tree.heading(i,text=n);tree.column(i,width=max(92,len(n)*8),stretch=True,anchor='w' if i==0 else 'center')
         for row in rows:tree.insert('', 'end',values=tuple('' if x is None else f'{x:.3f}' if isinstance(x,float) else x for x in row))
         sy=ttk.Scrollbar(f,orient='vertical',command=tree.yview);sx=ttk.Scrollbar(f,orient='horizontal',command=tree.xview);tree.configure(yscrollcommand=sy.set,xscrollcommand=sx.set)
-        tree.grid(row=0,column=0,sticky='nsew');sy.grid(row=0,column=1,sticky='ns');sx.grid(row=1,column=0,sticky='ew')
+        tree.grid(row=grid_row,column=0,sticky='nsew');sy.grid(row=grid_row,column=1,sticky='ns');sx.grid(row=grid_row+1,column=0,sticky='ew')
         return tree
 
     def redraw(self):

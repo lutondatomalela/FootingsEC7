@@ -86,9 +86,17 @@ def _drawing(visuals,key=None,region=None,width=500,height=375):
         vmax=max(max(v['fields'][key],default=0) for v in visuals['parts']);vmax=max(vmax,1e-12)
         palette=['#EAF1F5','#B4D3D7','#68ACB0','#367C96','#263B75','#8D3242'];cols=[colors.HexColor(x) for x in palette]
         for p in visuals['parts']:
-            xy=np.asarray(p['xy']);fs=np.asarray(p['faces'])
-            for f,v in zip(fs,p['fields'][key]):
-                g=visible(Polygon(xy[f]));c=cols[min(len(cols)-1,int(max(0,v)/vmax*len(cols)))];poly(g,c,c,.12)
+            xy=np.asarray(p['xy'],dtype=float);fs=np.asarray(p['faces'])
+            # Full maps require no polygon intersection. Transform shared nodes once.
+            if region is None:
+                page=np.column_stack(pt(xy[:,0],xy[:,1]))
+                points=page[fs].reshape(len(fs),6).tolist()
+            for i,(f,v) in enumerate(zip(fs,p['fields'][key])):
+                c=cols[min(len(cols)-1,int(max(0,v)/vmax*len(cols)))]
+                if region is None:
+                    dr.add(RP(points[i],fillColor=c,strokeColor=c,strokeWidth=.12))
+                else:
+                    poly(visible(Polygon(xy[f])),c,c,.12)
         for i,col in enumerate(cols):
             x=40+i*(width-80)/len(cols);dr.add(Rect(x,10,(width-80)/len(cols),8,fillColor=col,strokeColor=None));dr.add(String(x,0,f'{i*vmax/len(cols):.1f}',fontName='Courier',fontSize=7))
         dr.add(String(width-40,0,f'{vmax:.1f}',fontName='Courier',fontSize=7,textAnchor='end'))

@@ -1,7 +1,7 @@
-"""Build the R03C v3.0.1 Windows distribution, without engine/dependency binaries.
+"""Build the R03C Windows distribution, without engine/dependency binaries.
 Allowlist runtime code/assets only, never archive project directories or tests.
 """
-import argparse,hashlib,json
+import argparse,hashlib,json,re
 from pathlib import Path
 from zipfile import ZipFile,ZIP_DEFLATED
 
@@ -36,12 +36,35 @@ def collect(source):
     return files
 
 
+def build_version(files):
+    """Read the staged source, even if the build tool runs outside that tree."""
+    versions=re.findall(r'^VERSION = "([0-9]+[.][0-9]+[.][0-9]+(?:-rc[0-9]+)?)"\s*$',
+                        files['footingsec7/data.py'].decode('utf-8-sig'),re.M)
+    if len(versions)!=1:
+        raise ValueError('Missing or ambiguous source version')
+    version=versions[0]
+    for path in ('Launcher.cs','install_public.ps1','Iniciar_FootingsEC7_Windows.bat'):
+        markers=re.findall(r'FootingsEC7 (\S+) base runtime ready',files[path].decode('utf-8-sig'))
+        if markers!=[version]:
+            raise ValueError('Runtime version mismatch in '+path)
+    # The .NET Framework launcher embeds its readiness string as a UTF-16 literal.
+    marker=f'FootingsEC7 {version} base runtime ready'.encode('utf-16le')
+    if marker not in files['FootingsEC7.exe']:
+        raise ValueError('Runtime version mismatch in FootingsEC7.exe')
+    for path in ('README_R03C.txt','MANUAL_R03C.md'):
+        if 'v'+version not in files[path].decode('utf-8-sig').splitlines()[0].split():
+            raise ValueError('Documentation version mismatch in '+path)
+    return version
+
+
 def package(source,dest,commit):
     dest=Path(dest)
     if dest.exists():raise FileExistsError(dest)
     if len(commit)!=40 or any(c not in '0123456789abcdef' for c in commit):raise ValueError('Commit SHA required')
     files=collect(source)
-    files['BUILD.json']=json.dumps(dict(commit=commit,channel='R03C_V3_0_1',design_eligible=False,program_version='3.0.1',standalone=False,external_motor=True),indent=2).encode('utf-8')
+    version=build_version(files)
+    channel='R03C_V'+version.upper().replace('.','_').replace('-','_')
+    files['BUILD.json']=json.dumps(dict(commit=commit,channel=channel,design_eligible=False,program_version=version,standalone=False,external_motor=True),indent=2).encode('utf-8')
     manifest=''.join(hashlib.sha256(v).hexdigest()+'  '+k+'\n' for k,v in sorted(files.items()))
     files['SHA256SUMS.txt']=manifest.encode('utf-8')
     dest.parent.mkdir(parents=True,exist_ok=True)

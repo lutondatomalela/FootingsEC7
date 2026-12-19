@@ -1,9 +1,11 @@
-"""Integrated FootingsEC7 v3.0.1 R03C study entry point. Never promotes design eligibility.
+"""Integrated FootingsEC7 R03C study entry point. Never promotes design eligibility.
 Use explicit JSON settings for mesh levels, load patches, cages and limits.
 Outputs include a study memorandum, not an approved execution design.
 """
 import argparse,json,html
+from time import perf_counter
 from datetime import datetime,timezone
+from .data import VERSION
 from .r03c_report_details import cage_rows,face_checks,shear_checks
 from pathlib import Path
 from dataclasses import asdict,is_dataclass
@@ -18,16 +20,34 @@ from .r03c_memo import prepare_visuals,write_memo,governing_rows
 from .r03c_local_workflow import screen_interfaces,screen_contours,Contour
 
 
-SCOPE='FootingsEC7 v3.0.1 — análise elástica e verificações simplificadas no âmbito R03C. Os resultados de triagem não constituem aprovação integral EC2/EC7 nem autorização de execução.'
+SCOPE=f'FootingsEC7 v{VERSION} — análise elástica e verificações simplificadas no âmbito R03C. Os resultados de triagem não constituem aprovação integral EC2/EC7 nem autorização de execução.'
 
 
-def run_study(project,settings,progress=None):
+def run_study(project,settings,progress=None,*,status=None):
     from .r03c_registry import read_registry
-    from .r03c_project import analyze_project,MeshOptions
+    from .r03c_project import _analyze_project,MeshOptions
     props=settings.get('standalone_properties');plan=read_registry(project,standalone_properties=props);analyses={}
-    for name,rows in settings['mesh_sets'].items():
+    notices=[]
+    if settings.get('point_patch_axes')=='global_xy':
+        notices.append('Hipótese a confirmar nos apoios pontuais associados a paredes — bx e ly segundo os eixos globais X e Y.')
+    patches_in=settings.get('load_patches_wkt',{})
+    for group in plan.components:
+        missing=[n for n in group if not patches_in.get(n)]
+        if missing and settings.get('design'):
+            notices.append(f"Áreas de carga em falta em {', '.join(missing)}. A triagem longitudinal fica indisponível para o grupo {', '.join(group)}.")
+    if status:
+        for notice in notices:
+            status(notice)
+    component_cache={}
+    analysis_start=perf_counter()
+    levels=settings['mesh_sets']
+    for index,(name,rows) in enumerate(levels.items(),1):
+        if status:
+            status(f'Malha {index}/{len(levels)} | {name}')
         opts=[MeshOptions(tuple(x['names']),x['step'],tuple(x.get('grid_shift',(0,0))),x.get('refinement_wkt'),x.get('single_divisions',12),tuple(x.get('recovery_cases',[0]))) for x in rows]
-        analyses[name]=analyze_project(project,opts,elu_selection=settings['elu_selection'],fill_thickness_cap_m=settings['fill_thickness_cap_m'],standalone_properties=props,progress=progress)
+        analyses[name]=_analyze_project(project,opts,cache=component_cache,workers=settings.get("workers",1),elu_selection=settings['elu_selection'],fill_thickness_cap_m=settings['fill_thickness_cap_m'],standalone_properties=props,progress=progress)
+    if status:
+        status(f'Análise de todas as malhas concluída em {perf_counter()-analysis_start:.2f} s')
     if not analyses:raise ValueError('Explicit mesh sets required')
     mat=Material(**settings['material']);fck=settings['fck'];fyk=settings['fyk'];limits=settings['limits']
     regions=regions_from_pads(plan.pads,settings.get('partitions'),frames=settings.get('design_frames'));options={}
@@ -42,11 +62,26 @@ def run_study(project,settings,progress=None):
         if 'seed_support_wkt' in o:z['seed_support_polygon']=s.from_wkt(o['seed_support_wkt'])
         options[name]=z
     patches={n:[s.from_wkt(w) for w in rows] for n,rows in settings.get('load_patches_wkt',{}).items()}
-    design=screen_design(analyses,regions,options,material=mat,fck=fck,fyk=fyk,limits=limits,load_patches=patches)
+    design_start=last_region=perf_counter()
+    region_names=tuple(regions)
+    def design_progress(i,n):
+        nonlocal last_region
+        now=perf_counter()
+        status(f'Dimensionamento EC2 | região {i}/{n} | {region_names[i-1]} | {now-last_region:.2f} s')
+        last_region=now
+    if status:
+        status(f'Início da triagem EC2 | {len(regions)} regiões')
+    design=screen_design(analyses,regions,options,material=mat,fck=fck,fyk=fyk,limits=limits,load_patches=patches,progress=design_progress if status else None)
+    if status:
+        status(f'Triagem EC2 concluída em {perf_counter()-design_start:.2f} s')
+        skipped=[n for n,r in design['regions'].items() if r['status'].startswith('not_assessed')]
+        if skipped:
+            status(f"Regiões sem triagem EC2 | {', '.join(skipped)}")
     soil=project['independent_mef_settings'];g=project['geometry'];summary=summarize_analysis(plan,analyses,**settings['ground_limits'],soil_mu=soil['mu'],concrete_weight=g['gamma_concrete'])
     quantities=measure_plan(plan,grade_above_top_m=settings['grade_above_top_m'],blinding_m=settings.get('blinding_m',.05))
     local={};lc=settings.get('local',{});contours=lc.get('contours',[]);known_contours=set()
     for label,a in analyses.items():
+        if status:status(f'Verificações locais | {label}')
         local[label]={'interfaces':{},'contours':{}}
         for c in a['components']:
             r=c['analysis'];names=tuple(c['names'])
@@ -75,7 +110,7 @@ def run_study(project,settings,progress=None):
     visuals=prepare_visuals(plan,analyses,regions,patches,mesh_label=settings.get('report_mesh_label'))
     action_basis=next(iter(analyses.values()))
     parameters={'Combinações ELU': 'C1/C2 importadas separadamente' if action_basis['policy']=='R03C_EXPLICIT_IMPORTED_C1_C2' else 'ELU genéricas reutilizadas em C1/C2','fck (MPa)':fck,'fyk (MPa)':fyk,'fcd (MPa)':mat.fcd,'fyd (MPa)':mat.fyd,'E concreto - secção (MPa)':mat.E,'Es (MPa)':mat.Es,'fct (MPa)':mat.fct,'Peso volúmico betão (kN/m3)':g['gamma_concrete'],'Peso volúmico aterro (kN/m3)':g['gamma_backfill'],'Atrito mu (hipótese)':soil['mu'],'kt (kN/m3)':soil['kt_kN_m3'],'Profundidade D (m)':g['D'],'Limite de espessura para aterro (m)':settings['fill_thickness_cap_m'],**limits}
-    return dict(program_version='3.0.1',action_basis=dict(policy=action_basis['policy'],declared_generation_reference=action_basis['action_generation_reference'],independent_da1_verified=False),generated_at=datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC'),visuals=visuals,parameters=parameters,variant_catalogue=design['variant_catalogue'],project_name=project.get('project_name',''),author=project.get('author',''),scope=SCOPE,design_eligible=False,da1_qualified=False,summary=summary,quantities=quantities,regions=region_summary,local=local,pending=['DA1 e resistência do terreno: dependem da proveniência das ações e parâmetros fornecidos','Punçoamento e regiões D: diagnóstico simplificado quando configurado','Excluídos: amarrações, sobreposições, arranques, compatibilidade executiva e resistência das vigas','Validação e aprovação do projeto: responsabilidade do projetista'])
+    return dict(program_version=VERSION,action_basis=dict(policy=action_basis['policy'],declared_generation_reference=action_basis['action_generation_reference'],independent_da1_verified=False),generated_at=datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC'),visuals=visuals,parameters=parameters,variant_catalogue=design['variant_catalogue'],project_name=project.get('project_name',''),author=project.get('author',''),scope=SCOPE,design_eligible=False,da1_qualified=False,summary=summary,quantities=quantities,regions=region_summary,local=local,pending=notices+['DA1 e resistência do terreno: dependem da proveniência das ações e parâmetros fornecidos','Punçoamento e regiões D: diagnóstico simplificado quando configurado','Excluídos: amarrações, sobreposições, arranques, compatibilidade executiva e resistência das vigas','Validação e aprovação do projeto: responsabilidade do projetista'])
 
 
 def _json_value(v):
@@ -100,10 +135,10 @@ def tables(data):
     for name,v in data['local'].items():
         for n,x in v['interfaces'].items():a.append([name,n,x['states'],x['CTT_infeasible'],x['Fcd_infeasible']])
     layers=[['Região','Face','Camada','Diâmetro (mm)','Espaçamento (mm)','z (mm)','As (mm²/m)']]
-    checks=[['Região','Face','Verificação','Unidade','Valor','Limite','Utilização','Caso','Classe','Variante','Malha','Secção','Desvio de traço (m)','N (kN/m)','M (kNm/m)']]
+    checks=[['Região','Face','Verificação','Unidade','Valor','Limite','Utilização','Caso','Classe','Variante','Malha','Secção','Desvio de traço (m)','N (kN/m)','M (kNm/m)','Posição local (m)','Início da faixa (m)','Fim da faixa (m)','Desvio (µm)','M antes do acréscimo (kNm/m)','Acréscimo de M (kNm/m)','V usado no acréscimo (kN/m)','Largura B válida (m)']]
     for name,r in data['regions'].items():
         layers.extend([[name,*row] for row in cage_rows(r)])
-        checks.extend([[name,*[v[k] for k in ('face','check','unit','value','limit','utilization','case','kind','tag','mesh','cut','trace_offset_m','N','M')]] for v in face_checks(data,name)])
+        checks.extend([[name,*[v[k] for k in ('face','check','unit','value','limit','utilization','case','kind','tag','mesh','cut','trace_offset_m','N','M','station_m','lo_m','hi_m','offset_um','M_before','M_shift','V_shift','B_width_m')]] for v in face_checks(data,name)])
     shear=[['Região','Direção','Verificação','Unidade','Valor','Caso','Classe','Variante','Malha','Secção','Desvio de traço (m)']]
     contours=[['Malha','Contorno','Geometria integrada','Estados','Estados equilibrados (diagnóstico)','Util. máxima (diagnóstico)','Erro força','Erro momento']]
     for name in data['regions']:
@@ -133,44 +168,96 @@ def write_outputs(data,destination):
 
 
 def _write_reports(data,dest):
+    dest.mkdir(parents=True,exist_ok=False)
+    (dest/'R03C_resultados.json').write_text(json.dumps(_json_value(data),ensure_ascii=False,allow_nan=False,indent=2),encoding='utf-8')
+    ts=tables(data)
+    _write_html(data,ts,dest)
+    _write_xlsx(ts,dest)
+    if 'visuals' in data:write_memo(data,dest/'R03C_memoria_estudo.pdf')
+
+
+def _write_html(data,ts,dest):
+    from functools import lru_cache
+
+    @lru_cache(maxsize=2048)
+    def escaped(value):
+        return html.escape(value)
+
+    def esc(x):
+        return escaped('' if x is None else f'{x:.3f}' if isinstance(x,float) else str(x))
+
+    doc=['<!doctype html><html lang="pt"><meta charset="utf-8"><style>body{font:14px/1.5 "Courier New",monospace;color:#222;margin:28px}h1{font-size:23px}h2{font-size:16px;margin-top:30px}table{border-collapse:collapse;font-size:12px;width:100%}td,th{padding:7px;border:1px solid #ccc;text-align:left}th{background:#19354b;color:white;position:sticky;top:0}tbody tr:nth-child(even){background:#eff5f7}td{overflow-wrap:anywhere}footer{margin-top:30px}a{color:inherit;text-decoration:none}@media screen{div{overflow:auto;max-height:75vh}}</style><title>FootingsEC7 — Síntese R03C</title>','<h1>Síntese de resultados — R03C</h1><p>'+esc(data['project_name'])+' | '+esc(data['author'])+'</p><p>'+esc(data['scope'])+'</p>']
+    for title,rows in ts.items():
+        doc.append('<h2>'+esc(title)+'</h2><div><table>')
+        precise={j for j,h in enumerate(rows[0]) if h=='Desvio de traço (m)'}
+        for i,row in enumerate(rows):
+            tag='td' if i else 'th'
+            if i and precise:
+                row=[f'{x:.6f}' if j in precise and x is not None else x for j,x in enumerate(row)]
+            doc.append('<tr>'+''.join(f'<{tag}>{esc(x)}</{tag}>' for x in row)+'</tr>')
+        doc.append('</table></div>')
+    doc.append('<footer><a href="https://github.com/lutondatomalela/FootingsEC7">FootingsEC7</a></footer></html>');(dest/'R03C_sintese.html').write_text(''.join(doc),encoding='utf-8')
+
+
+def _write_xlsx(ts,dest):
     from openpyxl import Workbook
     from openpyxl.utils import get_column_letter
     from openpyxl.cell import WriteOnlyCell
     from openpyxl.styles import Font,PatternFill
-    dest.mkdir(parents=True,exist_ok=False)
-    (dest/'R03C_resultados.json').write_text(json.dumps(_json_value(data),ensure_ascii=False,allow_nan=False,indent=2),encoding='utf-8')
-    ts=tables(data);esc=lambda x:html.escape('' if x is None else f'{x:.3f}' if isinstance(x,float) else str(x));doc=['<!doctype html><html lang="pt"><meta charset="utf-8"><style>body{font:14px/1.5 "Courier New",monospace;color:#222;margin:28px}h1{font-size:23px}h2{font-size:16px;margin-top:30px}table{border-collapse:collapse;font-size:12px;width:100%}td,th{padding:7px;border:1px solid #ccc;text-align:left}th{background:#19354b;color:white;position:sticky;top:0}tbody tr:nth-child(even){background:#eff5f7}td{overflow-wrap:anywhere}footer{margin-top:30px}a{color:inherit;text-decoration:none}</style><title>FootingsEC7 — Síntese R03C</title>','<h1>Síntese de resultados — R03C</h1><p>'+esc(data['project_name'])+' | '+esc(data['author'])+'</p><p>'+esc(data['scope'])+'</p>']
+    heading=Font(name='Courier New',size=10,bold=True,color='FFFFFF')
+    body=Font(name='Courier New',size=10,bold=False,color='19354B')
+    fill=PatternFill('solid',fgColor='19354B')
     wb=Workbook(write_only=True)
     for title,rows in ts.items():
-        doc.append('<h2>'+esc(title)+'</h2><table>');ws=wb.create_sheet(title);ws.freeze_panes='A2'
+        ws=wb.create_sheet(title);ws.freeze_panes='D2' if title=='Verificações' else 'A2'
         for col,header in enumerate(rows[0],1):
             width=max((len(str(row[col-1])) for row in rows if len(row)>=col),default=0)
             ws.column_dimensions[get_column_letter(col)].width=min(60,max(14,len(header)+4,width+3))
         if len(rows)>1 and len(rows[0])>1:
             ws.auto_filter.ref=f'A1:{get_column_letter(len(rows[0]))}{len(rows)}'
         for i,row in enumerate(rows):
-            tag='th' if i==0 else 'td';doc.append('<tr>'+''.join('<'+tag+'>'+esc(x)+'</'+tag+'>' for x in row)+'</tr>');cells=[]
+            cells=[]
             for x in row:
                 c=WriteOnlyCell(ws,value=x)
                 if isinstance(x,str):c.data_type='s'
-                c.font=Font(name='Courier New',size=10,bold=i==0,color='FFFFFF' if i==0 else '19354B')
-                if i==0:c.fill=PatternFill('solid',fgColor='19354B')
+                c.font=body if i else heading
+                if not i:c.fill=fill
                 if isinstance(x,float):c.number_format='0.000'
                 cells.append(c)
             ws.append(cells)
-        doc.append('</table>')
-    doc.append('<footer><a href="https://github.com/lutondatomalela/FootingsEC7">FootingsEC7</a></footer></html>');(dest/'R03C_sintese.html').write_text(''.join(doc),encoding='utf-8');wb.save(dest/'R03C_resultados.xlsx')
-    if 'visuals' in data:write_memo(data,dest/'R03C_memoria_estudo.pdf')
+    wb.save(dest/'R03C_resultados.xlsx')
+
 
 
 def main(argv=None):
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('project',type=Path);p.add_argument('settings',type=Path);p.add_argument('output',type=Path);p.add_argument('--progress',action='store_true');a=p.parse_args(argv)
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('project',type=Path);p.add_argument('settings',type=Path);p.add_argument('output',type=Path,nargs='?');p.add_argument('--progress',action='store_true')
+    p.add_argument('--workers',type=int,choices=range(1,5))
+    p.add_argument('--review-grid',action='store_true')
+    a=p.parse_args(argv)
+    if a.review_grid:
+        from .r03c_grid_review import review
+        ok=review(json.loads(a.project.read_text(encoding='utf-8-sig')),
+                  json.loads(a.settings.read_text(encoding='utf-8-sig')),
+                  lambda line:print(line,flush=True))
+        return 0 if ok else 2
+    if a.output is None:p.error('Choose an output directory')
     if a.output.exists():p.error('Choose a new output directory')
     def notify(names,i,n):print(f"Componente {', '.join(names)} | variante {i}/{n}",flush=True)
-    data=run_study(json.loads(a.project.read_text(encoding='utf-8-sig')),json.loads(a.settings.read_text(encoding='utf-8-sig')),progress=notify if a.progress else None)
+    settings=json.loads(a.settings.read_text(encoding='utf-8-sig'))
+    if a.workers is not None:
+        settings['workers']=a.workers
+    status=(lambda text:print(text,flush=True)) if a.progress else None
+    if status:
+        status(f"Limite de processos por malha | {settings.get('workers',1)}")
+    started=perf_counter()
+    data=run_study(json.loads(a.project.read_text(encoding='utf-8-sig')),settings,
+                   progress=notify if a.progress else None,status=status)
     if a.progress:print('A exportar a memória e os resultados...',flush=True)
+    export_start=perf_counter()
     write_outputs(data,a.output)
-    if a.progress:print('Exportação concluída.',flush=True)
+    if status:
+        end=perf_counter()
+        status(f'Exportação concluída em {end-export_start:.2f} s | Tempo total do estudo {end-started:.2f} s')
     return 0
 
 

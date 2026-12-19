@@ -1,12 +1,13 @@
-# FootingsEC7 v3.0.1 — Windows x64
+# FootingsEC7 v3.0.2 — Windows x64
 
-## 3.0.1 — Relatórios R03C
+## 3.0.2 — Desempenho e consulta de resultados
 
-- PDF, Excel e HTML identificam o caso, a variante e a malha de cada máximo por fundação, com o limite adotado e a utilização.
-- Excel com larguras ajustadas, filtros e cabeçalhos de alto contraste. O HTML mantém o cabeçalho visível durante a leitura.
-- A consulta de mapas e a memória PDF rejeitam campos incompletos ou inconsistentes.
-- A pasta final só é criada após a exportação dos ficheiros. Uma falha permite repetir a exportação para o mesmo destino.
-- Mantêm-se o cálculo R03C e as exclusões da versão 3.0.0.
+- O estudo R03C permite escolher entre um e quatro processos para analisar componentes independentes. A opção JSON conserva o valor da configuração. O ganho depende do modelo e da memória disponível.
+- **Comparar malhas** apresenta indicadores geométricos sem alterar a configuração. Esta comparação não demonstra a convergência dos esforços.
+- Em **Resultados → Verificações**, selecione uma região para consultar as verificações longitudinais por ordem decrescente de utilização. A mesma linha identifica os esforços concomitantes, a variante, a malha e a secção.
+- Excel e HTML apresentam a faixa, o lado do corte, o momento inicial e o acréscimo associado ao esforço transverso. Recalcule os estudos anteriores para obter estes campos.
+
+Extraia a distribuição para uma pasta nova. Mantenha os ficheiros das versões anteriores nas respetivas pastas.
 
 Inclui executável com ícone, código-fonte, instaladores, documentação, exemplo sintético, mapas e relatórios PDF/HTML/XLSX/JSON. O lançador requer Python 3.12 x64 e OpenSeesPy instalado separadamente. Extrair todo o ZIP antes da instalação.
 

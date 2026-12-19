@@ -6,10 +6,10 @@
 
 <p align="center"><strong>Análise e apoio ao dimensionamento de fundações superficiais</strong><br>
 NP EN 1997-1 · NP EN 1992-1-1<br>
-Versão 3.0.1 — R03C</p>
+Versão 3.0.2 — R03C</p>
 
 <p align="center">
-  <a href="https://github.com/lutondatomalela/FootingsEC7/releases/tag/v3.0.1"><img alt="Versão" src="https://img.shields.io/badge/versão-v3.0.1-31566b"></a>
+  <a href="https://github.com/lutondatomalela/FootingsEC7/releases/tag/v3.0.2"><img alt="Versão" src="https://img.shields.io/badge/versão-v3.0.2-31566b"></a>
   <img alt="Plataforma" src="https://img.shields.io/badge/Windows-x64-555555">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.12-555555">
 </p>
@@ -18,16 +18,16 @@ Versão 3.0.1 — R03C</p>
 
 | Recurso | Descrição | Acesso |
 |---|---|---|
-| **FootingsEC7 v3.0.1** | Distribuição oficial Windows x64 | [Descarregar ZIP](https://github.com/lutondatomalela/FootingsEC7/releases/download/v3.0.1/FootingsEC7_v3.0.1_Windows_x64.zip) |
+| **FootingsEC7 v3.0.2** | Distribuição oficial Windows x64 | [Descarregar ZIP](https://github.com/lutondatomalela/FootingsEC7/releases/download/v3.0.2/FootingsEC7_v3.0.2_Windows_x64.zip) |
 | **Guia de utilização ilustrado — Rev. 02** | Instalação, interface, configuração, cálculo e interpretação de resultados | [Consultar PDF](docs/FootingsEC7_v3.0.0_Guia_Utilizacao_Rev02.pdf) · [Descarregar](https://github.com/lutondatomalela/FootingsEC7/raw/main/docs/FootingsEC7_v3.0.0_Guia_Utilizacao_Rev02.pdf) |
 | **Exemplo prático executado** | Entradas, relatórios, capturas e registos de execução | [Descarregar ZIP](https://github.com/lutondatomalela/FootingsEC7/raw/main/docs/examples/FootingsEC7_v3.0.0_Exemplo_Executado.zip) |
-| Integridade | SHA-256 da distribuição oficial | [SHA256SUMS.txt](https://github.com/lutondatomalela/FootingsEC7/releases/download/v3.0.1/SHA256SUMS.txt) |
+| Integridade | SHA-256 da distribuição oficial | [SHA256SUMS.txt](https://github.com/lutondatomalela/FootingsEC7/releases/download/v3.0.2/SHA256SUMS.txt) |
 
 [Releases](https://github.com/lutondatomalela/FootingsEC7/releases) · [Documentação](docs/README.md) · [Histórico de alterações](CHANGELOG.md)
 
-## Novidades da versão 3.0.1
+## Novidades da versão 3.0.2
 
-O quadro **Condicionantes** identifica o caso, a variante e a malha de cada máximo por fundação. Os relatórios Excel incluem filtros e larguras ajustadas. A aplicação valida os campos dos mapas e só cria a pasta final quando todos os ficheiros tiverem sido gerados.
+O estudo permite comparar malhas e distribuir componentes independentes por até quatro processos. O separador **Verificações** mostra os esforços governantes por região. Excel e HTML detalham a origem do momento final. Consulte o [manual atualizado](MANUAL_R03C.md).
 
 O guia ilustrado e o exemplo executado referem-se à versão 3.0.0. A metodologia de cálculo R03C mantém-se. Consulte as [notas da versão](RELEASE_NOTES.md).
 
@@ -115,5 +115,5 @@ Os arquivos de investigação e os dados de projetos reais não integram a distr
 Consultar os termos do [OpenSeesPy](https://openseespydoc.readthedocs.io/en/latest/) e do [OpenSees](https://opensees.github.io/OpenSeesDocumentation/developer/license.html). Este repositório não concede direitos sobre dependências de terceiros. O código próprio mantém os direitos do titular; não é adicionada uma licença de terceiros nem uma nova autorização de redistribuição.
 
 ---
-**FootingsEC7 · v3.0.1 · R03C**  
+**FootingsEC7 · v3.0.2 · R03C**  
 [Repositório oficial](https://github.com/lutondatomalela/FootingsEC7)

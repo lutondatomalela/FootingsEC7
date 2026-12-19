@@ -104,12 +104,18 @@ def screen_design(analyses,regions,options,*,material,fck,fyk,limits,load_patche
             if o.get('seed') is not None:
                 fr=o.get('seed_frame')
                 if fr is None or np.asarray(fr['origin']).shape!=(2,) or not np.allclose(fr['origin'],region.origin,rtol=0,atol=1e-9) or abs(float(fr['angle_deg'])-region.angle_deg)>1e-9:raise ValueError('Explicit seed cut frame must match region frame')
+            # Scope is one design region: axes, origin and nominal thickness are fixed.
+            # Only the very same analysis object may share the field and its cut cache.
+            by_analysis={}
             for label,mapping in maps.items():
                 a,names=mapping[region.parent];mesh=a['mesh']
                 if component_names is not None and set(names)!=set(component_names):raise ValueError('Physical component changes across meshes')
                 component_names=names
                 if region.polygon.difference(s.affinity.translate(mesh.polygons[region.parent],xoff=mesh.origin[0],yoff=mesh.origin[1]).buffer(1e-6)).area>1e-7:raise ValueError('Design region outside physical mesh parent')
-                fields[label]=SectionField(mesh.xy+mesh.origin,mesh.faces,mesh.thickness,a['stress'],origin=region.origin,angle_deg=region.angle_deg,nominal_h=region.h_m)
+                if id(a) not in by_analysis:
+                    by_analysis[id(a)]=SectionField(mesh.xy+mesh.origin,mesh.faces,mesh.thickness,
+                        a['stress'],origin=region.origin,angle_deg=region.angle_deg,nominal_h=region.h_m)
+                fields[label]=by_analysis[id(a)]
             if any(n not in load_patches or not load_patches[n] for n in component_names):
                 out[name]=dict(status='not_assessed_missing_physical_load_patches',parent=region.parent)
             else:

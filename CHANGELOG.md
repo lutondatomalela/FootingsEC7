@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0.2 — Desempenho e consulta de resultados
+
+- Comparação de malhas e seleção do número de processos por malha.
+- Consulta das verificações longitudinais por região e dos esforços concomitantes.
+- Identificação da faixa, do lado do corte e do acréscimo de momento na folha Verificações e na síntese HTML.
+- Verificação de coerência das versões antes de gerar o pacote Windows.
+
 ## 3.0.1 — Relatórios R03C
 
 - PDF, Excel e HTML identificam o caso, a variante e a malha de cada máximo por fundação, com o limite adotado e a utilização.

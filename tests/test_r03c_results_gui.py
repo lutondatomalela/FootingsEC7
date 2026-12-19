@@ -23,5 +23,28 @@ def test_result_browser_live_export(tmp_path):
         w=ResultsWindow(root,result);w.root.update();w.field.set('Pressão ELS-CAR');w.redraw()
         assert len(w.canvas.find_all())>10
         assert 'kPa' in w.legend.cget('text')
+        assert len(w.check_tree.get_children())==20
+        w._refresh_checks()
+        assert len(w.check_tree.get_children())==20
         w.root.destroy()
     finally:root.destroy()
+
+
+def test_governing_rows_match_export_and_handle_legacy():
+    pytest.importorskip('openseespy.opensees')
+    from footingsec7.r03c_results_gui import governing_rows
+    from footingsec7.r03c_study import run_study,tables
+    data=run_study(*synthetic_study())
+    rows=governing_rows(data,'P')
+    exported=sorted(tables(data)['Verificações'][1:],key=lambda v:v[6],reverse=True)
+    assert len(rows)==len(exported)==20
+    for row,v in zip(rows,exported):
+        assert row[:3]==(v[1],v[2],f'{100*v[6]:.2f} %')
+        assert row[3:]==tuple(v[i] for i in (7,9,10,11,13,14,19,20,21,22,15,16,17,18,4,5,3))
+    for face in data['regions']['P']['governing_by_mesh']['m']['detail']['faces'].values():
+        for q in face['checks'].values():
+            q.pop('M_shift')
+    assert all(row[10] is None for row in governing_rows(data,'P'))
+    assert governing_rows(dict(data,variant_catalogue=[]),'P')==[]
+    data['regions']['P']['selected']=None
+    assert governing_rows(data,'P')==[]

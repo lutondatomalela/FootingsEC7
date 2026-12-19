@@ -47,7 +47,24 @@ def proposed_values(project):
     return dict(step=.30,single_divisions=12,Ecm_MPa=E,nu=.2,ks_kN_m3=s.get('ks_kN_m3'),blinding_m=.05,fck=fck,fyk=fyk,fcd=fcd,fyd=fyd,E=E,Es=200000,fct=.3*float(fck)**(2/3) if fck and float(fck)<=50 else None,sigma_c_C=float(fck)*m.get('concrete_stress_limit_ratio',.6) if fck else None,sigma_c_QP=.45*float(fck) if fck else None,sigma_s_C=float(fyk)*m.get('steel_stress_limit_ratio',.8) if fyk else None,wk_QP=m.get('crack_width_limit_mm'),pressure_CAR_kPa=soil.get('sigma_adm_kpa') or None,pressure_ELU_kPa=soil.get('q_rd_kpa') or None,cover_mm=float(g['c_nom'])*1000 if g.get('c_nom') else None,diameters='16 20',spacings='125 150')
 
 
-def proposed_patches(plan):
+def _global_patch(a):
+    if a.get('confirmed_independent') is not True:
+        raise ValueError('Apoio pontual sem confirmação de independência.')
+    try:
+        x,y=a['xyz'][:2]
+        b,l=a['bx'],a['ly']
+        if not all(type(v) in (float,int) and math.isfinite(v) for v in (x,y,b,l)) or min(b,l)<=0:
+            raise ValueError
+        if a['shape']=='rectangular':
+            return box(x-b/2,y-l/2,x+b/2,y+l/2)
+        if a['shape']=='circular' and b==l:
+            return Point(x,y).buffer(b/2,quad_segs=32)
+    except (KeyError,ValueError,TypeError):
+        pass
+    raise ValueError(f"Secção ou coordenadas inválidas no apoio {a.get('node','?')}.")
+
+
+def proposed_patches(plan,*,point_axes_global=False):
     """Use declared physical sections, never infer an independent column from a node ID.
     Incomplete geometries are deliberately left without patches.
     """
@@ -73,12 +90,16 @@ def proposed_patches(plan):
                 g.append(transform(l.buffer(q['thickness']/2,cap_style='flat')))
             # Explicit auxiliary/end point loads do not imply additional columns.
             # Confirm independent point physical sections manually if present.
-            if e.get('confirmed_point_supports'):g=[]
+            if e.get('confirmed_point_supports'):
+                if point_axes_global is True and g:
+                    g.extend(_global_patch(a) for a in e['confirmed_point_supports'])
+                else:
+                    g=[]
         if g:out[n]=[v.wkt for v in g]
     return out
 
 
-def build_settings(project,values,*,generate_patches=False,generate_cages=True):
+def build_settings(project,values,*,generate_patches=False,generate_cages=True,point_axes_global=False):
     def num(k,zero=False):
         try:v=float(str(values[k]).replace(',','.'))
         except (KeyError,ValueError,TypeError):raise ValueError('Preencher: '+k) from None
@@ -103,7 +124,11 @@ def build_settings(project,values,*,generate_patches=False,generate_cages=True):
     cap=num('fill_thickness_cap_m',True)
     if cap>project['geometry']['D']:raise ValueError('Limite de espessura para aterro superior à profundidade D.')
     out=dict(standalone_properties=props,mesh_sets={'Base':[dict(names=n,step=num('step'),single_divisions=int(div)) for n in plan.components]},elu_selection=el,fill_thickness_cap_m=cap,material={k:num(k) for k in ('fcd','fyd','E','Es','fct')},fck=fck,fyk=fyk,limits={k:num(k) for k in ('sigma_c_C','sigma_c_QP','sigma_s_C','wk_QP')},ground_limits={k:num(k) for k in ('pressure_CAR_kPa','pressure_ELU_kPa','settlement_QP_mm')},grade_above_top_m=num('grade_above_top_m',True),blinding_m=num('blinding_m',True))
-    out['load_patches_wkt']=proposed_patches(plan) if generate_patches else {}
+    if point_axes_global and not generate_patches:
+        raise ValueError('Ative também a proposta de áreas físicas.')
+    out['load_patches_wkt']=proposed_patches(plan,point_axes_global=point_axes_global) if generate_patches else {}
+    if point_axes_global is True:
+        out['point_patch_axes']='global_xy'
     out['design']={}
     if generate_cages:
         u=dict(cover_mm=num('cover_mm'),diameters=series('diameters'),spacings=series('spacings'),max_candidates=500)

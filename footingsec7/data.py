@@ -90,7 +90,7 @@ except ImportError:  # pragma: no cover
     ttk = None
 
 APP_NAME = "FootingsEC7"
-VERSION = "3.0.1"
+VERSION = "3.0.2"
 GAMMA_W_DEFAULT = 9.81
 EPS = 1.0e-12
 
