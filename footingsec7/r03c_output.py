@@ -9,7 +9,7 @@ import numpy as np
 COMPONENTS=('N','Vy','Vz','T','My','Mz')
 
 
-def beam_stations(end_actions,length,b,h,unit_weight,factor):
+def beam_stations(end_actions,length,b,h,unit_weight,factor,*,divisions=1):
     """Signed section actions under the same uniform vertical load as R03C.
     Exact extrema candidates: endpoints and internal stationary My position.
     """
@@ -18,9 +18,11 @@ def beam_stations(end_actions,length,b,h,unit_weight,factor):
     q=unit_weight*b*h*factor;N,Vy,Vz,T,My,Mz=-e[:6]
     def at(x):return np.array([N,Vy,Vz+q*x,T,My+Vz*x+q*x*x/2,Mz-Vy*x])
     if np.max(abs(at(length)-e[6:]))>max(1e-5,1e-9*np.max(abs(e))):raise ValueError('Beam end equilibrium not conserved')
-    stations=[0.,length]
+    if type(divisions) is not int or not 1<=divisions<=40:
+        raise ValueError('Invalid station count')
+    stations=[0.,length]+[length*i/divisions for i in range(1,divisions)]
     if q>0 and 0<-Vz/q<length:stations.append(-Vz/q)
-    return [(x,at(x)) for x in sorted(stations)]
+    return [(x,at(x)) for x in sorted(set(stations))]
 
 
 def summarize_analysis(plan,analyses,*,pressure_CAR_kPa,pressure_ELU_kPa,settlement_QP_mm,soil_mu,concrete_weight):
@@ -56,8 +58,10 @@ def summarize_analysis(plan,analyses,*,pressure_CAR_kPa,pressure_ELU_kPa,settlem
                 for n,end in row['beams'].items():
                     g=geom[n];group=beams[n].setdefault(kind,{})
                     for x,values in beam_stations(end,g['clear_length'],g['b'],g['h'],concrete_weight,row['factor']):
-                        for k,val in zip(COMPONENTS,values):
-                            update(group,k+'_min',val,dict(trace,x_m=x),mode='min');update(group,k+'_max',val,dict(trace,x_m=x))
+                        actions=dict(zip(COMPONENTS,map(float,values)))
+                        station=dict(trace,x_m=float(x),actions=actions,weight_factor=float(row['factor']))
+                        for k,val in actions.items():
+                            update(group,k+'_min',val,station,mode='min');update(group,k+'_max',val,station)
         if seen!=set(pads) or seen_beams!=set(beams):raise ValueError('Incomplete project coverage')
         if catalogue is None:catalogue=local_catalogue
         if catalogue!=local_catalogue:raise ValueError('Variant catalogue differs between meshes')

@@ -89,11 +89,66 @@ class ResultsWindow:
             regions.append((n,r['parent'],r['h_m'],STATUS.get(r['status'],r['status']),r.get('selected') or '',util))
         self._table(book,'Armaduras',('Região','Fundação','h (m)','Estado','Candidato','Util. max.'),regions)
         self._checks(book)
+        if data['summary'].get('beams'):
+            self._beams(book)
         q=data['quantities'];self._table(book,'Medições',('Categoria','Escavação (m³)','Regularização (m³)','Betão (m³)','Cofragem (m²)'),[(n,*(q[k][j] for j in ('excavation_m3','blinding_m3','concrete_m3','formwork_m2'))) for k,n in [('pad','Sapatas'),('beam','Vigas'),('total','Total')]])
         scope=ttk.Frame(book,padding=12);book.add(scope,text='Âmbito')
         ttk.Label(scope,text=data['scope'],wraplength=680,justify='left').pack(anchor='w')
         for p in data['pending']:ttk.Label(scope,text='• '+p,wraplength=680).pack(anchor='w',pady=4)
         self.redraw()
+
+    def _beams(self,book):
+        from .r03c_beam_summary import overview,assessment
+        summary=self.data['summary']
+        checks=summary.get('beam_nm',{})
+        frame=ttk.Frame(book,padding=8)
+        book.add(frame,text='Vigas')
+        frame.columnconfigure(0,weight=1)
+        frame.rowconfigure(1,weight=3)
+        frame.rowconfigure(4,weight=2)
+        self.pending_beams=tk.BooleanVar(frame,value=False)
+        header,*rows=overview(summary)
+        self.beam_tree=tree=self._grid(frame,header,[],1)
+        for i,width in enumerate((150,290,245,190,175,195,520)):
+            tree.column(i,width=width,anchor='w')
+        title=ttk.Label(frame,text='Pesquisa automática')
+        title.grid(row=3,column=0,sticky='w',pady=6)
+        self.attempt_tree=detail=self._grid(frame,('Tentativa','Disposição','Critérios não demonstrados','Observações'),[],4)
+        for i,width in enumerate((85,265,215,650)):
+            detail.column(i,width=width,anchor='w')
+        def show(event=None):
+            detail.delete(*detail.get_children())
+            current=tree.selection()
+            if not current:
+                title.configure(text='Sem vigas para apresentar')
+                return
+            name=rows[int(current[0])][0]
+            search=checks.get(name,{}).get('search',{})
+            attempts=search.get('attempts',[])
+            title.configure(text=f'{name} | {len(attempts)} tentativas registadas' if attempts else f'{name} | Sem histórico de pesquisa conjunta')
+            for index,a in enumerate(attempts,1):
+                notes=list(a.get('details',[]))
+                if a.get('biaxial_skipped'):
+                    notes.append('Flexão desviada omitida após rejeição em ELS')
+                if a['label']==search.get('selected'):
+                    notes.append('Selecionada para triagem')
+                detail.insert('','end',values=(index,a['label'],', '.join(a['failures']),' / '.join(notes)))
+            detail.xview_moveto(0)
+            detail.yview_moveto(0)
+        def refresh():
+            tree.delete(*tree.get_children())
+            for i,row in enumerate(rows):
+                if self.pending_beams.get() and assessment(checks.get(row[0]))=='sampled':
+                    continue
+                tree.insert('','end',iid=str(i),values=tuple('' if x is None else x for x in row))
+            if tree.get_children():
+                tree.selection_set(tree.get_children()[0])
+            show()
+        tree.bind('<<TreeviewSelect>>',show)
+        self.beam_filter=ttk.Checkbutton(frame,text='Só pendências e triagens sem verificação biaxial',
+            variable=self.pending_beams,command=refresh)
+        self.beam_filter.grid(row=0,column=0,sticky='w',pady=4)
+        refresh()
 
     def _checks(self,book):
         frame=ttk.Frame(book,padding=8)

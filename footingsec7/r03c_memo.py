@@ -192,13 +192,23 @@ def write_memo(data,path):
     if all_layers:
         page('07 | Quadro geral de armaduras');table([['Região','Face','Camada','Ø (mm)','Esp. (mm)','z (mm)','As (mm2/m)']]+all_layers,[75,65,58,66,79,73,89],compact=True)
     if summary['beams']:
-        page('08 | Vigas de equilíbrio');story.append(p('Envolventes assinadas de esforços; não inclui dimensionamento resistente das vigas.'))
+        from .r03c_beam_summary import overview
+        page('08 | Vigas de equilíbrio')
+        story.append(p('Envolventes de esforços e triagem preliminar das vigas configuradas. A seleção requer verificação da pormenorização e das amarrações.'))
+        coverage=overview(summary)
+        table([row[:3] for row in coverage],[110,185,210],compact=True)
+        detail={row[0]:row for row in coverage[1:]}
     for n,groups in summary['beams'].items():
         page('Viga | '+n);story.append(p('Forças em kN; momentos em kNm. A secção é medida entre as faces físicas das fundações.'));rows=[['Classe','Componente','Mínimo','Máximo','Caso mín. / máx.']]
         for cl,g in groups.items():
             for k in ('N','Vy','Vz','T','My','Mz'):
                 lo,hi=g[k+'_min'],g[k+'_max'];rows.append([cl,k,lo['value'],hi['value'],f"{lo['case']} / {hi['case']}"])
-        table(rows,[95,80,100,100,130])
+        table(rows,[95,80,100,100,130],compact=True)
+        line=detail[n]
+        story.append(p(line[1],h2))
+        if line[2]:story.append(p(line[2]))
+        table([coverage[0][3:6],line[3:6]],[170,160,175],compact=True)
+        if line[6]:story.append(p(line[6]))
     page('09 | Medições e âmbito');q=data['quantities'];table([['Categoria','Escavação m3','Regularização m3','Betão m3','Cofragem m2']]+[[n,*[q[k][j] for j in ('excavation_m3','blinding_m3','concrete_m3','formwork_m2')]] for k,n in [('pad','Sapatas'),('beam','Vigas'),('total','Total')]], [105,100,100,100,100]);story.append(p(f"Medições geométricas líquidas, topo comum. Cota inicial acima do topo: {q['assumptions'].get('grade_above_top_m','—')} m; regularização: {q['assumptions'].get('blinding_m','—')} m. Sem folgas de trabalho, taludes ou saliências."));story.append(p(data['scope']));story.extend(p(x) for x in data['pending'])
     def footer(canvas,doc):
         canvas.saveState();canvas.setStrokeColor(colors.HexColor('#D1D8DB'));canvas.line(42,36,canvas._pagesize[0]-42,36);canvas.setFont('Courier',8);canvas.setFillColor(ink);canvas.drawString(42,23,'FootingsEC7');canvas.linkURL(PUBLIC,(42,20,110,33),relative=0,thickness=0);canvas.drawRightString(canvas._pagesize[0]-42,23,f"{data.get('generated_at','Estudo R03C')} | {doc.page}");canvas.restoreState()

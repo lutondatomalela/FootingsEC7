@@ -38,7 +38,7 @@ internal static class Launcher
             string python = Path.Combine(venv, "Scripts", smoke ? "python.exe" : "pythonw.exe");
             string script = Path.Combine(root, "FootingsEC7.py");
             if (!File.Exists(ready) || !File.Exists(python) || !File.Exists(script) ||
-                File.ReadAllText(ready).Trim() != "FootingsEC7 3.0.2 base runtime ready")
+                File.ReadAllText(ready).Trim() != "FootingsEC7 3.1.0 base runtime ready")
             {
                 if (!smoke) MessageBox.Show(
                     "Extraia todos os ficheiros e execute Instalar_FootingsEC7_Windows.bat. " +

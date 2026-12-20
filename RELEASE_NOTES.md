@@ -1,16 +1,16 @@
-# FootingsEC7 v3.0.2 — Windows x64
+## FootingsEC7 3.1.0 · Windows x64
 
-## 3.0.2 — Desempenho e consulta de resultados
+A versão 3.1.0 acrescenta a triagem opcional das vigas de equilíbrio ao estudo integrado R03C.
 
-- O estudo R03C permite escolher entre um e quatro processos para analisar componentes independentes. A opção JSON conserva o valor da configuração. O ganho depende do modelo e da memória disponível.
-- **Comparar malhas** apresenta indicadores geométricos sem alterar a configuração. Esta comparação não demonstra a convergência dos esforços.
-- Em **Resultados → Verificações**, selecione uma região para consultar as verificações longitudinais por ordem decrescente de utilização. A mesma linha identifica os esforços concomitantes, a variante, a malha e a secção.
-- Excel e HTML apresentam a faixa, o lado do corte, o momento inicial e o acréscimo associado ao esforço transverso. Recalcule os estudos anteriores para obter estes campos.
+- Configure as vigas individualmente ou em grupo. O catálogo admite duas camadas alinhadas por face e um terceiro ramo interior opcional para corte.
+- Consulte as verificações de flexão composta, corte e torção, as tensões de serviço e a fendilhação. A análise biaxial é opcional e limitada às secções amostradas.
+- Consulte o histórico de pesquisa e as pendências no separador Vigas, a síntese no PDF e o detalhe em HTML e XLSX.
+- A pesquisa reutiliza cálculos de secção comuns às alternativas.
 
-Extraia a distribuição para uma pasta nova. Mantenha os ficheiros das versões anteriores nas respetivas pastas.
+### Instalação
 
-Inclui executável com ícone, código-fonte, instaladores, documentação, exemplo sintético, mapas e relatórios PDF/HTML/XLSX/JSON. O lançador requer Python 3.12 x64 e OpenSeesPy instalado separadamente. Extrair todo o ZIP antes da instalação.
+Descarregue o ZIP Windows x64 e extraia-o para uma pasta nova. Consulte README_R03C.txt e MANUAL_R03C.md. O executável é um lançador. Requer Python 3.12 x64 e a instalação separada do OpenSeesPy para a análise R03C. Guarde os projetos e resultados anteriores em separado.
 
-Esta versão não certifica o dimensionamento de um projeto. Punçoamento e regiões D são diagnósticos simplificados; amarrações, sobreposições, arranques, compatibilidade executiva integral, caracterização geotécnica e resistência das vigas ficam fora do âmbito R03C. A verificação de DA1 e do terreno depende dos dados e validação independente do projetista.
+### Âmbito
 
-Consulte MANUAL_R03C.md e SHA256SUMS.txt. Não inclui dados de obra nem bibliotecas nativas de terceiros.
+A seleção de armaduras é preliminar. Os ELS das vigas são uniaxiais e excluem fluência, retração e flechas. A pormenorização executiva, as amarrações, as interferências e a verificação regulamentar integral continuam a cargo do projetista. A ausência de solução no catálogo não demonstra inviabilidade estrutural.

@@ -1,4 +1,4 @@
-FOOTINGSEC7 v3.0.2 | BASE R03C
+FOOTINGSEC7 v3.1.0 | R03C
 
 Distribuição Windows x64. O executável é um lançador, não um binário
 autónomo. Python 3.12 x64 e OpenSeesPy são instalados separadamente.
@@ -21,8 +21,9 @@ parâmetros recomendados para qualquer obra.
 ÂMBITO
 Análise MEF elástica, contacto unilateral, flexão composta, ELS, corte B e
 diagnósticos simplificados de punçoamento e regiões D quando configurados.
-Amarrações, sobreposições, arranques, compatibilidade executiva integral e
-resistência das vigas excluídos. A tensão admissível não demonstra DA1.
+Em Vigas…, configurar a triagem preliminar das armaduras. Rever as hipóteses
+no manual. Ficam por verificar as amarrações, as sobreposições, os arranques
+e a compatibilidade executiva. A tensão admissível não demonstra DA1.
 A versão do software não constitui aprovação regulamentar de um projeto.
 O projetista valida os dados, modelos, resultados e hipóteses.
 

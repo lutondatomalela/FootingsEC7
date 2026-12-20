@@ -3,6 +3,7 @@ Units mm, MPa, kN/m, kNm/m; tension positive. Normal-strength concrete only.
 This reproduces the reference, not a fully qualified EC2 shell check.
 """
 from dataclasses import dataclass
+from functools import lru_cache
 import numpy as np
 
 
@@ -23,15 +24,46 @@ def _inputs(h,y,As,mat):
     return y,As
 
 
-def resistance(h,y,As,mat):
-    y,As=_inputs(h,y,As,mat); B=1000.;FCD,FYD,ES=mat.fcd,mat.fyd,mat.Es
+@lru_cache(maxsize=16,typed=True)
+def _concrete_basis(h,FCD):
+    """Reuse the concrete quadrature across all layouts of this depth and grade."""
+    B=1000.
     x=np.r_[np.geomspace(.0001,h,1200),np.geomspace(h+1e-5,1e7,450)]
     epsc=np.where(x<=h,.0035,.002*x/(x-3*h/7));a=-epsc;b=epsc/x
     g,w=np.polynomial.legendre.leggauss(40);xc=np.minimum(x,h);z=(g[None,:]+1)*xc[:,None]/2
     eps=np.minimum(0,a[:,None]+b[:,None]*z);sc=-FCD*(1-(1-np.clip(-eps/.002,0,1))**2);wt=w[None,:]*xc[:,None]/2*B
     nc=(sc*wt).sum(1)/1000;mc=(sc*wt*(z-h/2)).sum(1)/1e6
+    for values in (nc,mc,a,b):
+        values.setflags(write=False)
+    return nc,mc,a,b
+
+
+@lru_cache(maxsize=64,typed=True)
+def _strip_basis(h,axes,FCD,FYD,ES):
+    """Reuse only area-independent integration for the same geometry and grades."""
+    nc,mc,a,b=_concrete_basis(h,FCD)
+    y=np.asarray(axes,float)
     et=a[:,None]+b[:,None]*y;st=np.clip(ES*et,-FYD,FYD)+FCD*(1-(1-np.clip(-et/.002,0,1))**2)
-    N=nc+(st*As).sum(1)/1000;M=mc+(st*As*(y-h/2)).sum(1)/1e6
+    st.setflags(write=False)
+    return nc,mc,st
+
+
+def resistance(h,y,As,mat):
+    y,As=_inputs(h,y,As,mat); B=1000.;FCD,FYD,ES=mat.fcd,mat.fyd,mat.Es
+    nc,mc,st=_strip_basis(h,tuple(y),FCD,FYD,ES)
+    if 2<=len(y)<=4:
+        # Keep the original short reduction order. Avoid forming and summing
+        # two (1650, n) matrices per trial and per torsion allowance.
+        arms=y-h/2
+        axial=st[:,0]*As[0]
+        moment=axial*arms[0]
+        for j in range(1,len(y)):
+            force=st[:,j]*As[j]
+            axial+=force
+            moment+=force*arms[j]
+        N=nc+axial/1000;M=mc+moment/1e6
+    else:
+        N=nc+(st*As).sum(1)/1000;M=mc+(st*As*(y-h/2)).sum(1)/1e6
     comp=.002*ES
     N=np.r_[FYD*As.sum()/1000,N,-FCD*(B*h-As.sum())/1000-comp*As.sum()/1000]
     M=np.r_[FYD*np.sum(As*(y-h/2))/1e6,M,-(comp-FCD)*np.sum(As*(y-h/2))/1e6];ix=np.argsort(N)
@@ -46,10 +78,13 @@ def interaction(h,y,As,mat,p):
     return util,mr,valid
 
 
-def service(h,y,As,mat,p,qp,*,cover,spacing,phi):
+def service(h,y,As,mat,p,qp,*,cover,spacing,phi,signed_face=False,face_layers=1):
     y,As=_inputs(h,y,As,mat);p=np.asarray(p,float);qp=np.asarray(qp,bool)
     if (p.ndim!=2 or p.shape[1]!=2 or not len(p) or qp.shape!=(len(p),) or not np.isfinite(np.r_[p.ravel(),cover,spacing,phi]).all()
-            or np.any(p[:,1]<0) or min(cover,spacing,phi)<=0 or spacing<100):raise ValueError('Invalid service inputs')
+            or (not signed_face and np.any(p[:,1]<0)) or min(cover,spacing,phi)<=0 or spacing<100):raise ValueError('Invalid service inputs')
+    if face_layers not in (1,2) or (face_layers==2 and
+            (not signed_face or len(y)<3 or not y[0]>y[1]>h/2 or As[1]<=0)):
+        raise ValueError('Invalid service face layers')
     B=1000.;E,ES,FCT=mat.E,mat.Es,mat.fct;t=y/h-.5;N=p[:,0]*1000;M=p[:,1]*1e6/h;target=np.c_[N,M];A=B*h
     aa=np.c_[N/(E*A+ES*As.sum()),M/(E*A/12+ES*np.sum(As*t*t))]
     def calc(v,*,tangent=True):
@@ -81,4 +116,18 @@ def service(h,y,As,mat,p,qp,*,cover,spacing,phi):
     e1=np.maximum(0,aa[:,0]+.5*abs(aa[:,1]));e2=np.maximum(0,aa[:,0]-.5*abs(aa[:,1]));k2=.5*(1+e2/np.maximum(e1,1e-30))
     sr=3.4*cover+.8*k2*.425*phi/rho;sr=np.where(spacing>5*(cover+phi/2),1.3*(h-x),sr);kt=np.where(qp,.4,.6)
     wk=sr*np.maximum(0,np.maximum(.6*sig/ES,(sig-kt*FCT/rho*(1+(ES/E)*rho))/ES))
+    if face_layers==2:
+        # Preliminary upper estimate for two rows of equal bar diameter.
+        # Equilibrium uses both rows. For crack spacing credit only the
+        # outer steel and use the centroid depth to bound the effective area.
+        # Omitting tension stiffening avoids reducing strain when rho decreases.
+        sig=np.maximum(0,ES*et[:,:2].max(axis=1))
+        depth=h-np.average(y[:2],weights=As[:2])
+        heff=np.maximum(1e-6,np.minimum(np.minimum(2.5*depth,(h-x)/3),h/2))
+        sr=3.4*cover+.8*k2*.425*phi*B*heff/As[0]
+        sr=np.where(spacing>5*(cover+phi/2),1.3*(h-x),sr)
+        wk=sr*sig/ES
+    if signed_face:
+        sigmax=sig
+        sigc=np.maximum(0,-E*(aa[:,0]+.5*aa[:,1]))
     return dict(sigma_s=sigmax,sigma_c=sigc,wk=wk,residual=res,k2=k2,design_eligible=False)

@@ -35,9 +35,22 @@ class ConfigWindow:
         self.tree=ttk.Treeview(adv,columns=('type','value'),show='tree headings',selectmode='browse');self.tree.heading('#0',text='Parâmetro');self.tree.heading('type',text='Tipo');self.tree.heading('value',text='Valor');self.tree.column('#0',width=280);self.tree.column('type',width=75,stretch=False);self.tree.column('value',width=470)
         sy=ttk.Scrollbar(adv,command=self.tree.yview);self.tree.configure(yscrollcommand=sy.set);sy.pack(side='right',fill='y');self.tree.pack(fill='both',expand=True);self.tree.bind('<Double-1>',lambda _:self.edit())
         bar=ttk.Frame(base);bar.pack(fill='x',pady=(8,0))
-        for label,cmd in [('Editar valor',self.edit),('Adicionar',self.add),('Remover',self.remove),('Guardar como…',self.save)]:ttk.Button(bar,text=label,command=cmd).pack(side='left',padx=(0,6))
+        for label,cmd in [('Editar valor',self.edit),('Adicionar',self.add),('Remover',self.remove),('Vigas…',self.beams),('Guardar como…',self.save)]:ttk.Button(bar,text=label,command=cmd).pack(side='left',padx=(0,6))
         self.refresh()
         if initial is not None:book.select(adv)
+
+    def beams(self):
+        from .r03c_registry import read_registry
+        from .r03c_beam_gui import BeamDialog
+        try:
+            if not isinstance(self.data,dict):
+                raise ValueError('Gere primeiro a configuração do estudo.')
+            plan=read_registry(self.project,standalone_properties=self.data.get('standalone_properties'))
+            if not plan.beams:
+                raise ValueError('O projeto não contém vigas de equilíbrio.')
+            BeamDialog(self.root,[b['name'] for b in plan.beams],self.data,self.refresh)
+        except Exception as exc:
+            messagebox.showerror('Vigas',str(exc),parent=self.root)
 
     def generate(self):
         try:

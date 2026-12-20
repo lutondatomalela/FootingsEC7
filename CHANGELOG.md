@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.1.0 — Triagem de vigas de equilíbrio
+
+- Consulta da triagem de vigas e das alternativas rejeitadas na janela de resultados.
+- Validação de casos com e sem solução a partir do pacote Windows extraído.
+
+- Configuração da triagem de vigas de equilíbrio por seleção individual ou múltipla.
+- Pesquisa opcional de armaduras em duas camadas, terceiro ramo interior e verificação biaxial por amostragem.
+- Registo das tentativas, critérios condicionantes e limitações nas tabelas HTML e XLSX.
+- Reutilização dos termos de integração independentes das áreas de armadura.
+- As verificações das vigas permanecem preliminares. A pormenorização executiva exige revisão pelo projetista.
+
 ## 3.0.2 — Desempenho e consulta de resultados
 
 - Comparação de malhas e seleção do número de processos por malha.

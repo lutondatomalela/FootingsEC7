@@ -41,5 +41,5 @@ if ($Motor) {
     Run-Venv @('-E','-s','-c','import openseespy.opensees as o; assert o.version().startswith(''3.8.0''); o.wipe(); print(''OpenSeesPy'',o.version())')
 }
 # Publish readiness only after every requested step passed.
-'FootingsEC7 3.0.2 base runtime ready' | Set-Content -LiteralPath $marker -Encoding ASCII
+'FootingsEC7 3.1.0 base runtime ready' | Set-Content -LiteralPath $marker -Encoding ASCII
 Write-Host 'Instalacao concluida. Execute Iniciar_FootingsEC7_Windows.bat.'

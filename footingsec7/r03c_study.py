@@ -15,12 +15,35 @@ from .r03c_quantities import measure_plan
 from .r03c_design_workflow import regions_from_pads,uniform_candidates,screen_design
 from .r03c_region_design import Layer,Cut
 from .r03c_section_resistance import Material
-from .r03c_output import summarize_analysis
+from .r03c_output import COMPONENTS,summarize_analysis
 from .r03c_memo import prepare_visuals,write_memo,governing_rows
 from .r03c_local_workflow import screen_interfaces,screen_contours,Contour
 
 
 SCOPE=f'FootingsEC7 v{VERSION} — análise elástica e verificações simplificadas no âmbito R03C. Os resultados de triagem não constituem aprovação integral EC2/EC7 nem autorização de execução.'
+
+
+def beam_layer_table(beams):
+    table=[['Viga','Disposição','Face','Camada','Varões','Ø (mm)','Eixo à face (mm)',
+            'Passo horizontal (mm)','Passo vertical (mm)','As da camada (mm²)','Centroide à face (mm)','Estado']]
+    for name,beam in beams.items():
+        if not beam.get('constraints',{}).get('double_layer'):
+            continue
+        search=beam.get('search',{})
+        for label,section in beam['candidates'].items():
+            status='Triagem inicial'
+            if search:
+                status='Selecionada para triagem' if search['selected']==label else 'Apenas diagnóstico'
+            for face,title in [('top','Superior'),('bottom','Inferior')]:
+                group=section[face]
+                rows=group.get('layers',[group])
+                for i,row in enumerate(rows):
+                    table.append([name,label,title,'Interior' if i else 'Exterior',
+                        row['count'],row['diameter_mm'],row['axis_mm'],
+                        row['pitch_mm'] if row['count']>1 else None,
+                        row['axis_mm']-rows[0]['axis_mm'] if i else None,
+                        row['area_mm2'],group['axis_mm'],status])
+    return table
 
 
 def run_study(project,settings,progress=None,*,status=None):
@@ -78,6 +101,12 @@ def run_study(project,settings,progress=None,*,status=None):
         if skipped:
             status(f"Regiões sem triagem EC2 | {', '.join(skipped)}")
     soil=project['independent_mef_settings'];g=project['geometry'];summary=summarize_analysis(plan,analyses,**settings['ground_limits'],soil_mu=soil['mu'],concrete_weight=g['gamma_concrete'])
+    if 'beam_nm' in settings:
+        from .r03c_beam_nm import screen_beams
+        summary['beam_nm']=screen_beams(analyses,settings['beam_nm'],mat,g['gamma_concrete'],fyk=fyk,fck=fck,limits=limits)
+        double=any(b.get('constraints',{}).get('double_layer') for b in summary['beam_nm'].values())
+        notices.append(('Vigas com uma ou duas camadas por face.' if double else 'Vigas com uma camada por face.')+
+                       ' Modo automático com reserva longitudinal Vz–T. Triagem conjunta Vy–Vz–T experimental. N–My–Mz só nas secções amostradas quando ativado. ELS uniaxial N–My sem barras laterais, efeitos diferidos ou Mz. Pormenorização pendente.')
     quantities=measure_plan(plan,grade_above_top_m=settings['grade_above_top_m'],blinding_m=settings.get('blinding_m',.05))
     local={};lc=settings.get('local',{});contours=lc.get('contours',[]);known_contours=set()
     for label,a in analyses.items():
@@ -110,7 +139,7 @@ def run_study(project,settings,progress=None,*,status=None):
     visuals=prepare_visuals(plan,analyses,regions,patches,mesh_label=settings.get('report_mesh_label'))
     action_basis=next(iter(analyses.values()))
     parameters={'Combinações ELU': 'C1/C2 importadas separadamente' if action_basis['policy']=='R03C_EXPLICIT_IMPORTED_C1_C2' else 'ELU genéricas reutilizadas em C1/C2','fck (MPa)':fck,'fyk (MPa)':fyk,'fcd (MPa)':mat.fcd,'fyd (MPa)':mat.fyd,'E concreto - secção (MPa)':mat.E,'Es (MPa)':mat.Es,'fct (MPa)':mat.fct,'Peso volúmico betão (kN/m3)':g['gamma_concrete'],'Peso volúmico aterro (kN/m3)':g['gamma_backfill'],'Atrito mu (hipótese)':soil['mu'],'kt (kN/m3)':soil['kt_kN_m3'],'Profundidade D (m)':g['D'],'Limite de espessura para aterro (m)':settings['fill_thickness_cap_m'],**limits}
-    return dict(program_version=VERSION,action_basis=dict(policy=action_basis['policy'],declared_generation_reference=action_basis['action_generation_reference'],independent_da1_verified=False),generated_at=datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC'),visuals=visuals,parameters=parameters,variant_catalogue=design['variant_catalogue'],project_name=project.get('project_name',''),author=project.get('author',''),scope=SCOPE,design_eligible=False,da1_qualified=False,summary=summary,quantities=quantities,regions=region_summary,local=local,pending=notices+['DA1 e resistência do terreno: dependem da proveniência das ações e parâmetros fornecidos','Punçoamento e regiões D: diagnóstico simplificado quando configurado','Excluídos: amarrações, sobreposições, arranques, compatibilidade executiva e resistência das vigas','Validação e aprovação do projeto: responsabilidade do projetista'])
+    return dict(program_version=VERSION,action_basis=dict(policy=action_basis['policy'],declared_generation_reference=action_basis['action_generation_reference'],independent_da1_verified=False),generated_at=datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC'),visuals=visuals,parameters=parameters,variant_catalogue=design['variant_catalogue'],project_name=project.get('project_name',''),author=project.get('author',''),scope=SCOPE,design_eligible=False,da1_qualified=False,summary=summary,quantities=quantities,regions=region_summary,local=local,pending=notices+['DA1 e resistência do terreno: dependem da proveniência das ações e parâmetros fornecidos','Punçoamento e regiões D: diagnóstico simplificado quando configurado','Excluídos: amarrações, sobreposições, arranques, compatibilidade executiva e validação integral das vigas','Validação e aprovação do projeto: responsabilidade do projetista'])
 
 
 def _json_value(v):
@@ -124,11 +153,12 @@ def _json_value(v):
 
 
 def tables(data):
-    r=data['summary'];p=[['Fundação','Pressão CAR (kPa)','Pressão ELU (kPa)','Assentamento QP (mm)']];b=[['Viga','Classe','Componente','Valor','Caso','Variante','Malha','x (m)']];d=[['Região','Fundação física','h (m)','Área (m²)','Estado de triagem','Armadura selecionada']];q=[['Categoria','Escavação (m³)','Regularização (m³)','Betão (m³)','Cofragem (m²)']];a=[['Malha','Interface','Estados','Sem solução CTT','Sem solução fcd']]
+    r=data['summary'];p=[['Fundação','Pressão CAR (kPa)','Pressão ELU (kPa)','Assentamento QP (mm)']];b=[['Viga','Classe','Componente','Valor','Caso','Variante','Malha','x (m)','N (kN)','Vy (kN)','Vz (kN)','T (kNm)','My (kNm)','Mz (kNm)','Fator do peso próprio']];d=[['Região','Fundação física','h (m)','Área (m²)','Estado de triagem','Armadura selecionada']];q=[['Categoria','Escavação (m³)','Regularização (m³)','Betão (m³)','Cofragem (m²)']];a=[['Malha','Interface','Estados','Sem solução CTT','Sem solução fcd']]
     for n,v in r['pads'].items():p.append([n,*[v[k]['value'] for k in ('pressure_CAR_kPa','pressure_ELU_kPa','settlement_QP_mm')]])
     for n,g in r['beams'].items():
         for cl,rows in g.items():
-            for k,v in rows.items():b.append([n,cl,k,v['value'],v['case'],v['variant'],v['mesh'],v['x_m']])
+            for k,v in rows.items():b.append([n,cl,k,v['value'],v['case'],v['variant'],v['mesh'],v['x_m'],
+                *(v.get('actions',{}).get(key) for key in COMPONENTS),v.get('weight_factor')])
     for n,v in data['regions'].items():d.append([n,v['parent'],v['h_m'],v['area_m2'],v['status'],v.get('selected')])
     for k in ('pad','beam','total'):
         v=data['quantities'][k];q.append([k,*[v[x] for x in ('excavation_m3','blinding_m3','concrete_m3','formwork_m2')]])
@@ -146,8 +176,129 @@ def tables(data):
     for name,local in data['local'].items():
         contours.extend([[name,n,v['geometry_integrated'],v['states'],v['balanced_states'],v['max_utilization'],v['max_force_error'],v['max_moment_error']] for n,v in local.get('contours',{}).items()])
     out={'Fundações':p,'Vigas':b,'Armaduras':d,'Camadas':layers,'Verificações':checks,'Quantidades':q}
+    if data['summary']['beams']:
+        from .r03c_beam_summary import overview
+        out['Vigas Síntese']=overview(data['summary'])
     for key,rows in [('Corte B',shear),('Interfaces',a),('Punçoamento',contours)]:
         if len(rows)>1:out[key]=rows
+    if data['summary'].get('beam_nm'):
+        nm=[['Viga','Candidato','As por face (mm²)','Eixo à face (mm)','Estados','Fora do domínio',
+             'Caso','Variante','Malha','x (m)','N (kN)','My (kNm)','MR(N) (kNm)','|My|/MR(N)','Triagem N–My','As sup. (mm²)','As inf. (mm²)','Passo sup. (mm)','Passo inf. (mm)']]
+        for name,beam in data['summary']['beam_nm'].items():
+            if not beam['candidates']:
+                reason='Sem disposição geometricamente admissível ou dentro dos limites de área' if beam['status']=='no_feasible_layout' else 'Nenhuma disposição passou a triagem N–My'
+                nm.append([name,reason]+[None]*12+['Não demonstrada']+[None]*4)
+            for label,c in beam['candidates'].items():
+                t=c['governing']
+                nm.append([name,label,c.get('As_face_mm2'),c.get('axis_mm'),c['states'],c['invalid_states'],
+                    t['case'],t['variant'],t['mesh'],t['x_m'],t['actions']['N'],t['actions']['My'],
+                    c['MR_at_N_kNm'],c['moment_ratio'],'Satisfeita' if c['within_nm'] else 'Não demonstrada',
+                    *(c.get(face,{}).get('area_mm2',c.get('As_face_mm2')) for face in ('top','bottom')),
+                    *(c.get(face,{}).get('pitch_mm') for face in ('top','bottom'))])
+        out['Vigas N-My']=nm
+        beam_layers=beam_layer_table(data['summary']['beam_nm'])
+        if len(beam_layers)>1:out['Vigas Camadas']=beam_layers
+        attempts=[['Viga','Disposição','Critérios não demonstrados','Resultado','Observações','Motivos e utilizações excedidas']]
+        for name,beam in data['summary']['beam_nm'].items():
+            search=beam.get('search')
+            if not search:continue
+            for trial in search['attempts']:
+                state={'limit_reached':'Limite de tentativas atingido','exhausted':'Catálogo esgotado',
+                       'screening_only':'Não selecionada'}[search['status']]
+                attempts.append([name,trial['label'],', '.join(trial['failures']),
+                    'Selecionada para triagem' if trial['label']==search['selected'] else state,
+                    'N–My–Mz dispensado após rejeição em ELS' if trial.get('biaxial_skipped') else '',
+                    ' / '.join(trial.get('details',[]))])
+        if len(attempts)>1:out['Vigas Seleção']=attempts
+        vt=[['Viga','Critério','Caso','Variante','Malha','x (m)','Vz (kN)','T (kNm)',
+             'Util. escoras','Asw/s total necessário (mm²/m)','As adicional T (mm²)',
+             'Ø (mm)','Passo isolado Vz–T (mm)','Asw/s total proposto (mm²/m)','Máx. |Vy| fora desta tabela (kN)',
+             'Máx. ΔFtd (kN)','Estado preliminar']]
+        for name,beam in data['summary']['beam_nm'].items():
+            v=beam.get('vt')
+            if not v:continue
+            for key,criterion in [('strut','Escoras'),('steel','Estribos'),('torsion','Longitudinal de torção')]:
+                c=v[key]
+                t=c['trace']
+                vt.append([name,criterion,t['case'],t['variant'],t['mesh'],t['x_m'],
+                           t['actions']['Vz'],t['actions']['T'],c['strut_ratio'],c['required_mm2_m'],
+                           c['additional_longitudinal_T_mm2'],v['diameter_mm'],v['pitch_mm'],
+                           v['provided_mm2_m'],v['max_abs_Vy_unchecked_kN'],v['max_additional_tension_V_kN'],
+                           ' / '.join(v['issues']) or 'Só Vz–T. Consultar Vigas Vy-Vz-T'])
+        if len(vt)>1:out['Vigas Vz-T']=vt
+        cage=[['Viga','Critério','Caso','Variante','Malha','x (m)','Vy (kN)','Vz (kN)','T (kNm)',
+               'Interação escoras','As lateral por face necessária (mm²)','Varões por face lateral',
+               'Ø lateral (mm)','Passo lateral (mm)','As lateral por face proposta (mm²)',
+               'Ramos verticais','Ramos horizontais','Ø estribo (mm)','Passo comum (mm)','Estado preliminar',
+               'Afastamento máximo com 3 ramos verticais (mm)','Afastamento máximo com 3 ramos horizontais (mm)']]
+        for name,beam in data['summary']['beam_nm'].items():
+            c=beam.get('cage_vt')
+            if not c:continue
+            bars=c['side'] or {}
+            links=c['links'] or {}
+            note='Confirmar geometria dos ramos, ancoragens e Mz'
+            if links.get('inner_tie_vertical') or links.get('inner_tie_horizontal'):
+                note='Cinta exterior fechada e travessa interior para corte. Verificar amarrações, cruzamentos e Mz'
+            criteria=[('Escoras',c['strut']),('Laterais',c['side_state'])]
+            if links:
+                criteria.extend([('Ramos verticais',links['vertical_state']),('Ramos horizontais',links['horizontal_state'])])
+            for label,state in criteria:
+                t=state['trace']
+                cage.append([name,label,t['case'],t['variant'],t['mesh'],t['x_m'],
+                    *(t['actions'][key] for key in ('Vy','Vz','T')),state['ratio'],state['side_mm2'],
+                    *(bars.get(k) for k in ('count','diameter_mm','pitch_mm','area_mm2')),
+                    *(links.get(k) for k in ('vertical','horizontal','diameter_mm','pitch_mm')),
+                    ' / '.join(c['issues']) or note,links.get('vertical_gap_mm'),links.get('horizontal_gap_mm')])
+        if len(cage)>1:out['Vigas Vy-Vz-T']=cage
+        combined=[['Viga','Candidato','Face','Caso','Variante','Malha','x (m)','N (kN)','My (kNm)',
+                   'Vz (kN)','T (kNm)','ΔM por corte (kNm)','|M| com acréscimo (kNm)','MR residual (kNm)',
+                   'Utilização','Reserva T por face horizontal (mm²)','Máx. por face lateral a detalhar (mm²)']]
+        for name,beam in data['summary']['beam_nm'].items():
+            for label,c in beam['candidates'].items():
+                if 'reserve' not in c:continue
+                reserve=c['reserve']
+                gov=reserve['governing']
+                t=gov['trace']
+                combined.append([name,label,gov['face'],t['case'],t['variant'],t['mesh'],t['x_m'],
+                    *(t['actions'][key] for key in ('N','My','Vz','T')),gov['shift_kNm'],
+                    gov['demand_kNm'],gov['capacity_kNm'],gov['ratio'],gov['torsion_per_horizontal_face_mm2'],
+                    reserve['max_per_side_mm2']])
+        if len(combined)>1:out['Vigas reserva ELU']=combined
+        biax=[['Viga','Estado experimental','Secções avaliadas','Não demonstradas','Caso','Variante',
+               'Malha','x (m)','N (kN)','My (kNm)','My ajustado (kNm)','Mz (kNm)',
+               'Extensão máxima de compressão (‰)','Equilíbrio','Domínio de extensões']]
+        for name,beam in data['summary']['beam_nm'].items():
+            check=beam.get('biaxial')
+            if not check:continue
+            t=check.get('trace',{})
+            actions=t.get('actions',{})
+            ev=check.get('evidence') or {}
+            status=check.get('reason') or ('Equilíbrio nas secções avaliadas' if
+                check['status']=='sampled_equilibrium' else 'Não demonstrado')
+            biax.append([name,status,check['checked'],check['unresolved'] if check['checked'] else None,
+                         *(t.get(k) for k in ('case','variant','mesh','x_m')),actions.get('N'),
+                         actions.get('My'),check.get('My_adjusted_kNm'),actions.get('Mz'),
+                         1000*ev['max_concrete_compression'] if ev else None,
+                         ev.get('equilibrium_ok'),ev.get('strain_domain_ok')])
+        if len(biax)>1:out['Vigas N-My-Mz']=biax
+        sls=[['Viga','Face','Verificação','Valor','Limite','Unidade','Utilização','Caso','Variante',
+              'Malha','x (m)','N (kN)','My (kNm)','Mz excluído (kNm)','Estado','Método de fendilhação']]
+        labels={'sigma_c_C':'Compressão do betão CAR','sigma_c_QP':'Compressão do betão QP',
+                'sigma_s_C':'Tração do aço CAR','wk_QP':'Abertura de fendas QP'}
+        for name,beam in data['summary']['beam_nm'].items():
+            service=beam.get('service')
+            if not service:continue
+            if not service['checks']:
+                sls.append([name]+[None]*13+[service['reason'],None])
+            for c in service['checks'].values():
+                r=c['trace']
+                sls.append([name,'Superior' if c['face']=='top' else 'Inferior',labels[c['check']],
+                    c['value'],c['limit'],'mm' if c['check']=='wk_QP' else 'MPa',c['ratio'],
+                    r['case'],r['variant'],r['mesh'],r['x_m'],*(r['actions'][k] for k in ('N','My','Mz')),
+                    'Excede' if c['ratio']>1 else 'Dentro do limite uniaxial',
+                    ('Duas camadas. Taxa com aço exterior e sem tração do betão' if c.get('method')
+                     else 'Camada única') if c['check']=='wk_QP' else None])
+        if len(sls)>1:out['Vigas ELS']=sls
     out['Condicionantes']=[['Fundação','Classe','Unidade','Máximo','Limite adotado','Utilização','Caso','Variante','Malha'],*governing_rows(data['summary'])]
     out.update({'Âmbito':[['Nota'],[data['scope']],*[[x] for x in data['pending']]]});return out
 
