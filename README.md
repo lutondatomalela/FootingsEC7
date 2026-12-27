@@ -4,116 +4,93 @@
 
 <h1 align="center">FootingsEC7</h1>
 
-<p align="center"><strong>Análise e apoio ao dimensionamento de fundações superficiais</strong><br>
-NP EN 1997-1 · NP EN 1992-1-1<br>
-Versão 3.1.0 — R03C</p>
+<p align="center">
+  <strong>Análise e dimensionamento de fundações superficiais</strong><br>
+  Eurocódigo 7 · Eurocódigo 2
+</p>
 
 <p align="center">
-  <a href="https://github.com/lutondatomalela/FootingsEC7/releases/tag/v3.1.0"><img alt="Versão" src="https://img.shields.io/badge/versão-v3.1.0-31566b"></a>
+  <a href="https://github.com/lutondatomalela/FootingsEC7/releases/latest"><img alt="Versão" src="https://img.shields.io/github/v/release/lutondatomalela/FootingsEC7?color=31566b&label=versão"></a>
   <img alt="Plataforma" src="https://img.shields.io/badge/Windows-x64-555555">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.12-555555">
 </p>
 
-## Descarregar
+<p align="center">
+  <a href="https://github.com/lutondatomalela/FootingsEC7/releases/latest"><strong>Descarregar</strong></a> ·
+  <a href="docs/FootingsEC7_v3.0.0_Guia_Utilizacao_Rev02.pdf">Guia de utilização</a> ·
+  <a href="docs/README.md">Documentação</a> ·
+  <a href="CHANGELOG.md">Histórico de versões</a>
+</p>
 
-| Recurso | Descrição | Acesso |
-|---|---|---|
-| **FootingsEC7 v3.1.0** | Distribuição oficial Windows x64 | [Descarregar ZIP](https://github.com/lutondatomalela/FootingsEC7/releases/download/v3.1.0/FootingsEC7_v3.1.0_Windows_x64.zip) |
-| **Guia de utilização ilustrado — Rev. 02** | Instalação, interface, configuração, cálculo e interpretação de resultados | [Consultar PDF](docs/FootingsEC7_v3.0.0_Guia_Utilizacao_Rev02.pdf) · [Descarregar](https://github.com/lutondatomalela/FootingsEC7/raw/main/docs/FootingsEC7_v3.0.0_Guia_Utilizacao_Rev02.pdf) |
-| **Exemplo prático executado** | Entradas, relatórios, capturas e registos de execução | [Descarregar ZIP](https://github.com/lutondatomalela/FootingsEC7/raw/main/docs/examples/FootingsEC7_v3.0.0_Exemplo_Executado.zip) |
-| Integridade | SHA-256 da distribuição oficial | [SHA256SUMS.txt](https://github.com/lutondatomalela/FootingsEC7/releases/download/v3.1.0/SHA256SUMS.txt) |
+## Apresentação
 
-[Releases](https://github.com/lutondatomalela/FootingsEC7/releases) · [Documentação](docs/README.md) · [Histórico de alterações](CHANGELOG.md)
+O FootingsEC7 é uma aplicação de apoio à análise geotécnica e ao dimensionamento estrutural de fundações superficiais em betão armado. Integra a modelação de sapatas e vigas de equilíbrio, a análise da interação solo–estrutura por elementos finitos e a avaliação de resultados em estados limites últimos (ELU) e de utilização (ELS).
 
-## Novidades da versão 3.1.0
+A aplicação tem como referência a primeira geração da NP EN 1997-1 (Eurocódigo 7) e da NP EN 1992-1-1 (Eurocódigo 2), incluindo os Anexos Nacionais aplicáveis às verificações implementadas.
 
-Na configuração do estudo R03C, escolha **Vigas…** para pesquisar armaduras de equilíbrio. Pode ativar uma segunda camada, um terceiro ramo para corte e a verificação de flexão desviada por amostragem. No separador **Vigas**, consulte as tentativas e filtre as pendências. A triagem é preliminar. Consulte o [manual atualizado](MANUAL_R03C.md).
+## Funcionalidades
 
-O guia ilustrado e o exemplo executado referem-se à versão 3.0.0. A metodologia de cálculo R03C mantém-se. Consulte as [notas da versão](RELEASE_NOTES.md).
-
-## 1. Apresentação
-
-O FootingsEC7 é uma ferramenta de apoio ao cálculo de fundações superficiais segundo a primeira geração dos Eurocódigos 7 e 2 e os Anexos Nacionais aplicáveis. A v3.0.0 consolida a base computacional R03C, com análise elástica, verificações simplificadas e resultados rastreáveis.
-
-**O programa não constitui aprovação regulamentar de um projeto nem autorização de execução.**
-
-## 2. Funcionalidades
-
-| Área | Funcionalidades |
+| Área | Descrição |
 |---|---|
-| Cadastro | Sapatas isoladas, combinadas, corridas, núcleos e vigas de equilíbrio |
-| Análise | Elementos finitos com cascas ASDShellT3 e vigas de Timoshenko; malha física, espessuras variáveis, interfaces distribuídas e contacto unilateral com atrito limitado |
-| Verificações | Triagem N–M, tensões e fendilhação em CAR/QP, corte em regiões B; diagnósticos opcionais de punçoamento e regiões D |
-| Armaduras | Seleção finita de candidatos em várias malhas |
-| Resultados | Dashboard, mapas de pressões e assentamentos, medições e memória de cálculo |
-| Exportação | PDF, HTML, XLSX e JSON |
+| Modelação | Sapatas isoladas, combinadas e corridas, fundações de núcleos e vigas de equilíbrio. |
+| Análise estrutural | Modelo integrado de placas e vigas por elementos finitos, com contacto unilateral e atrito limitado na interface com o solo. |
+| Resultados geotécnicos | Distribuição de pressões de contacto e avaliação de assentamentos com base nos parâmetros do terreno introduzidos. |
+| Verificações estruturais | Avaliações simplificadas de flexão, interação N–M, esforço transverso e fendilhação; diagnósticos opcionais de punçoamento e regiões D. |
+| Armaduras | Seleção de soluções de armadura a partir de catálogos configuráveis. |
+| Visualização e documentação | Mapas de resultados, medições, memória de cálculo e identificação das verificações condicionantes. |
+| Exportação | Relatórios PDF e HTML, folhas de cálculo XLSX e dados JSON. |
 
-## 3. Instalação — Windows x64
+A análise integrada utiliza elementos de casca ASDShellT3 e vigas de Timoshenko, através do motor de cálculo OpenSeesPy.
 
-1. Descarregar a distribuição oficial e extrair **todo o ZIP** para uma nova pasta.
-2. Instalar Python 3.12 x64 e Microsoft Visual C++ Redistributable x64.
+## Instalação
+
+**Requisitos:** Windows x64, Python 3.12 x64 e Microsoft Visual C++ Redistributable x64.
+
+1. Descarregar o ZIP da [versão oficial](https://github.com/lutondatomalela/FootingsEC7/releases/latest) e extrair todo o conteúdo.
+2. Instalar os requisitos indicados acima.
 3. Executar `Instalar_FootingsEC7_Windows.bat`.
-4. Executar `Instalar_OpenSeesPy_Windows.bat`, respeitando os termos aplicáveis ao motor.
+4. Executar `Instalar_OpenSeesPy_Windows.bat`.
 5. Abrir `FootingsEC7.exe`.
 
-O EXE é um lançador nativo que utiliza dependências instaladas separadamente. Não mover apenas o executável. A primeira instalação requer acesso à Internet. O motor OpenSeesPy é obtido diretamente do PyPI e não é redistribuído.
+A primeira instalação requer acesso à Internet. Manter o executável na pasta da aplicação.
 
-Em caso de dificuldade, consultar as [instruções de instalação](README_R03C.txt) e executar `Diagnosticar_OpenSeesPy_Windows.bat`.
+Consultar as [instruções de instalação](README_R03C.txt) para informação complementar e resolução de problemas. Os ficheiros SHA-256 estão disponíveis na página da respetiva versão.
 
-## 4. Utilização
+## Fluxo de trabalho
 
-1. Editar o cadastro, importar as reações e guardar o projeto.
-2. Selecionar **Ficheiro > Estudo integrado R03C** ou executar `Iniciar_R03C_Windows.bat`.
-3. Selecionar o projeto e **Criar / editar…** para configurar o estudo.
-4. Rever materiais, solo, combinações, malhas, áreas físicas de carga e catálogo longitudinal.
-5. Guardar a configuração em ficheiro distinto, selecionar uma nova pasta de resultados e clicar em **Calcular e exportar**.
-6. Consultar os resultados e validar os pressupostos e verificações antes da sua utilização em projeto.
+1. Definir a geometria das fundações e importar as reações da superestrutura.
+2. Guardar o projeto e abrir **Ficheiro > Estudo integrado R03C**.
+3. Configurar materiais, parâmetros geotécnicos, combinações de ações, malhas e critérios de armadura.
+4. Guardar a configuração, selecionar a pasta de resultados e executar **Calcular e exportar**.
+5. Analisar as distribuições de esforços, pressões e assentamentos, as verificações e as soluções de armadura.
 
-Consultar o [guia ilustrado](docs/FootingsEC7_v3.0.0_Guia_Utilizacao_Rev02.pdf), o [guia rápido](docs/GUIA_RAPIDO_V3.md) e o [manual técnico R03C](MANUAL_R03C.md).
+## Documentação e exemplos
 
-## 5. Exemplo prático e validação
-
-O exemplo sintético permite reproduzir o cálculo de uma sapata isolada de 2,00 × 2,00 × 0,60 m. Foram executadas cinco variantes com OpenSeesPy 3.8.0 em Linux, pela CLI e pela interface gráfica.
-
-| Grandeza | Resultado de referência | Limite adotado |
-|---|---:|---:|
-| Pressão ELS-CAR | 72,52 kPa | 400 kPa |
-| Pressão ELU | 105,45 kPa | 600 kPa |
-| Assentamento ELS-QP | 3,75 mm | 25 mm |
-
-Os limites são hipóteses do exemplo, não recomendações geotécnicas. A triagem não demonstra DA1 nem conformidade regulamentar integral.
-
-- [Projeto JSON](docs/examples/synthetic-project.json)
-- [Configuração R03C JSON](docs/examples/synthetic-settings.json)
-- [Exemplo executado, com relatórios](https://github.com/lutondatomalela/FootingsEC7/raw/main/docs/examples/FootingsEC7_v3.0.0_Exemplo_Executado.zip)
-- [Descrição e resultados do exemplo](docs/GUIA_RAPIDO_V3.md#4-resultados-de-referência)
-
-Os workflows incluem testes sintéticos com o motor real, compilação e ensaios do lançador em Windows, incluindo instalação limpa do ZIP.
-
-## 6. Âmbito e limitações
-
-O modelo R03C não equivale a uma verificação integral de todas as situações EC2/EC7. Considera geometria de topo comum e placas retangulares, propriedades uniformes por componente, contacto elástico unilateral limitado por Coulomb, sem histórico constitutivo ou apoio do solo sob vãos livres de viga.
-
-As verificações locais são simplificadas. A verificação integral das vigas, amarrações, sobreposições, arranques e compatibilidade executiva integral estão fora do âmbito R03C. Pressões e assentamentos são avaliados segundo os parâmetros introduzidos; a tensão admissível não demonstra resistência ELU ou DA1. Cabe ao projetista validar as ações, a caracterização geotécnica, os modelos e os resultados. O percurso histórico permanece acessível e não substitui a metodologia R03C.
-
-## 7. Organização do repositório
-
-| Localização | Conteúdo |
+| Recurso | Acesso |
 |---|---|
-| [docs/](docs/) | Guias e documentação de apoio |
-| [docs/examples/](docs/examples/) | Ficheiros sintéticos e exemplo executado |
-| [footingsec7/](footingsec7/) | Código-fonte e recursos da aplicação |
-| [tests/](tests/) | Testes de regressão |
-| [validacao/](validacao/) | Ferramentas de validação e empacotamento |
-| [.github/workflows/](.github/workflows/) | Automação de validação e distribuição |
-| Raiz | Lançador, instaladores, dependências e documentação técnica de distribuição |
+| Guia de utilização ilustrado | [Consultar PDF](docs/FootingsEC7_v3.0.0_Guia_Utilizacao_Rev02.pdf) |
+| Guia rápido | [Consultar](docs/GUIA_RAPIDO_V3.md) |
+| Manual técnico | [Consultar](MANUAL_R03C.md) |
+| Exemplo de cálculo com relatórios | [Descarregar ZIP](https://github.com/lutondatomalela/FootingsEC7/raw/main/docs/examples/FootingsEC7_v3.0.0_Exemplo_Executado.zip) |
+| Ficheiros do exemplo | [Projeto JSON](docs/examples/synthetic-project.json) · [Configuração JSON](docs/examples/synthetic-settings.json) |
+| Notas da versão | [Consultar](RELEASE_NOTES.md) |
 
-## 8. Distribuição e direitos
+O guia ilustrado e o exemplo de cálculo foram preparados para a versão 3.0.0. Para alterações posteriores, consultar o manual técnico e as notas da versão.
 
-Os arquivos de investigação e os dados de projetos reais não integram a distribuição. Não são redistribuídas wheels/DLL do motor.
+## Âmbito de aplicação
 
-Consultar os termos do [OpenSeesPy](https://openseespydoc.readthedocs.io/en/latest/) e do [OpenSees](https://opensees.github.io/OpenSeesDocumentation/developer/license.html). Este repositório não concede direitos sobre dependências de terceiros. O código próprio mantém os direitos do titular; não é adicionada uma licença de terceiros nem uma nova autorização de redistribuição.
+O modelo integrado considera placas retangulares com topo comum, propriedades uniformes por componente e contacto elástico unilateral com atrito limitado, sem apoio do terreno sob os vãos livres das vigas.
+
+As verificações locais são simplificadas e não abrangem o dimensionamento regulamentar integral das vigas, das amarrações, sobreposições e arranques, nem a compatibilidade executiva completa. A verificação de pressões a partir de uma tensão admissível não demonstra, por si só, a resistência geotécnica em ELU nem a Abordagem de Cálculo 1 do Eurocódigo 7.
+
+A utilização dos resultados em projeto pressupõe a validação, pelo projetista, das ações, dos parâmetros geotécnicos, dos modelos de cálculo e das verificações aplicáveis.
+
+## Dependências e direitos de utilização
+
+O motor OpenSeesPy é instalado separadamente. Aplicam-se os respetivos termos de utilização: [OpenSeesPy](https://openseespydoc.readthedocs.io/en/latest/) e [OpenSees](https://opensees.github.io/OpenSeesDocumentation/developer/license.html).
+
+O código próprio permanece sujeito aos direitos do respetivo titular.
 
 ---
-**FootingsEC7 · v3.1.0 · R03C**  
-[Repositório oficial](https://github.com/lutondatomalela/FootingsEC7)
+
+**FootingsEC7** · Desenvolvido por [Lutonda Tomalela](https://github.com/lutondatomalela).
