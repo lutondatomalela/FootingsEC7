@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="https://github.com/lutondatomalela/FootingsEC7/releases/latest"><strong>Descarregar</strong></a> ·
-  <a href="docs/FootingsEC7_v3.0.0_Guia_Utilizacao_Rev02.pdf">Guia de utilização</a> ·
+  <a href="docs/FootingsEC7_Manual_Utilizacao_v3.5.0_Rev07.pdf">Guia de utilização</a> ·
   <a href="docs/README.md">Documentação</a> ·
   <a href="CHANGELOG.md">Histórico de versões</a>
 </p>
@@ -68,14 +68,14 @@ Consultar as [instruções de instalação](README_R03C.txt) para informação c
 
 | Recurso | Acesso |
 |---|---|
-| Guia de utilização ilustrado | [Consultar PDF](docs/FootingsEC7_v3.0.0_Guia_Utilizacao_Rev02.pdf) |
+| Guia de utilização ilustrado | [Consultar PDF](docs/FootingsEC7_Manual_Utilizacao_v3.5.0_Rev07.pdf) |
 | Guia rápido | [Consultar](docs/GUIA_RAPIDO_V3.md) |
 | Manual técnico | [Consultar](MANUAL_R03C.md) |
 | Exemplo de cálculo com relatórios | [Descarregar ZIP](https://github.com/lutondatomalela/FootingsEC7/raw/main/docs/examples/FootingsEC7_v3.0.0_Exemplo_Executado.zip) |
 | Ficheiros do exemplo | [Projeto JSON](docs/examples/synthetic-project.json) · [Configuração JSON](docs/examples/synthetic-settings.json) |
 | Notas da versão | [Consultar](RELEASE_NOTES.md) |
 
-O guia ilustrado e o exemplo de cálculo foram preparados para a versão 3.0.0. Para alterações posteriores, consultar o manual técnico e as notas da versão.
+O manual ilustrado da versão 3.5.0 inclui os ficheiros do exemplo de sapata isolada. O ZIP de relatórios conserva os resultados de referência da versão 3.0.0.
 
 ## Âmbito de aplicação
 

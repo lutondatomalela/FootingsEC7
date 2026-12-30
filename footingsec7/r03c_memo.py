@@ -155,7 +155,12 @@ def write_memo(data,path):
     def page(t,template=None):
         if template is not None:story.append(NextPageTemplate(template))
         story.append(PageBreak());title(t)
-    title('MEMÓRIA DE CÁLCULO');story.extend([p('Relatório de estudo | Fundações superficiais e vigas de equilíbrio',h2),p(data.get('project_name') or 'Projeto sem designação'),p('Autor: '+data.get('author','')),p('EUROCODE 2 · EUROCODE 7 | ÂMBITO R03C',h2),_drawing(vis,height=310),p(f"Sistema de fundações: {len(vis['pads'])} fundações físicas, {len(reg)} regiões de dimensionamento e {len(vis['beams'])} vigas de equilíbrio. A análise considera continuidade monolítica, redistribuição e contacto unilateral com o terreno."),p(data['scope'])]);page('01 | Bases de cálculo e síntese')
+    def count(items,singular,plural):
+        return f"{len(items)} {singular if len(items)==1 else plural}"
+    sizes=', '.join([count(vis['pads'],'fundação física','fundações físicas'),
+                     count(reg,'região de dimensionamento','regiões de dimensionamento')])
+    sizes+=' e '+count(vis['beams'],'viga de equilíbrio','vigas de equilíbrio')
+    title('MEMÓRIA DE CÁLCULO');story.extend([p('Relatório de estudo | Fundações superficiais e vigas de equilíbrio',h2),p(data.get('project_name') or 'Projeto sem designação'),p('Autor: '+data.get('author','')),p('EUROCODE 2 · EUROCODE 7 | ÂMBITO R03C',h2),_drawing(vis,height=310),p(f"Sistema de fundações: {sizes}. A análise considera continuidade monolítica, redistribuição e contacto unilateral com o terreno."),p(data['scope'])]);page('01 | Bases de cálculo e síntese')
     names={'fck (MPa)':'Resistência característica do betão fck (MPa)','fyk (MPa)':'Tensão característica de cedência do aço fyk (MPa)','fcd (MPa)':'Resistência de cálculo do betão fcd (MPa)','fyd (MPa)':'Tensão de cálculo do aço fyd (MPa)','E concreto - secção (MPa)':'Módulo de elasticidade do betão (MPa)','Es (MPa)':'Módulo de elasticidade do aço (MPa)','fct (MPa)':'Resistência média à tração do betão (MPa)','sigma_c_C':'Limite tensão betão ELS-CAR (MPa)','sigma_c_QP':'Limite tensão betão ELS-QP (MPa)','sigma_s_C':'Limite tensão aço ELS-CAR (MPa)','wk_QP':'Limite largura de fendas ELS-QP (mm)'}
     table([['Parâmetro adotado','Valor']]+[[names.get(k,k),v] for k,v in data.get('parameters',{}).items()],[325,180],compact=True)
     rows=[['Grandeza','Máximo','Limite adotado','Caso / malha']]

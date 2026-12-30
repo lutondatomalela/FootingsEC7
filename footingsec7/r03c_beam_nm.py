@@ -118,10 +118,10 @@ def _screen(rows, dims, candidates, material):
         key=lambda k:(checks[k]['As_face_mm2'],k),default=None), design_eligible=False)
 
 
-def _auto(rows,dims,cfg,material,fyk,evaluate=None,budget=1):
+def _auto(rows,dims,cfg,material,fyk,evaluate=None,budget=1,*,audit=None,review=None):
     """Outer row first, optional aligned second row. Positive local My puts the upper face in tension."""
     required={'cover_mm','stirrup_mm','aggregate_mm'}
-    if not isinstance(cfg,dict) or not required<=cfg.keys() or cfg.keys()-required-{'min_pitch_mm','diameters','biaxial_divisions','search_limit','inner_tie','double_layer'}:
+    if not isinstance(cfg,dict) or not required<=cfg.keys() or cfg.keys()-required-{'min_pitch_mm','diameters','biaxial_divisions','search_limit','inner_tie','double_layer','cot_theta'}:
         raise ValueError('Specify cover, stirrup and aggregate for beam selection')
     double=cfg.get('double_layer',False)
     if type(double) is not bool:
@@ -162,6 +162,9 @@ def _auto(rows,dims,cfg,material,fyk,evaluate=None,budget=1):
                 if total<=.04*b*h:
                     layers.append(dict(outer,layers=[outer,inner],area_mm2=total,
                                        axis_mm=outer['axis_mm']+shift*inner['area_mm2']/total))
+    if audit is not None:
+        from .r03c_catalogue_audit import compare
+        audit.update(compare(rows,dims,material,layers,pitch,agg,review,cot=cfg.get('cot_theta',2.)))
     pairs=[]
     for top in layers:
         for bot in layers:
@@ -177,7 +180,9 @@ def _auto(rows,dims,cfg,material,fyk,evaluate=None,budget=1):
     axial=np.array([r['actions']['N'] for r in rows])
     moment=np.array([r['actions']['My'] for r in rows])
     result=dict(candidates={},least_area_nm=None,design_eligible=False,checked=0,
-                status='no_feasible_layout',constraints=cfg)
+                status='no_feasible_layout',constraints=cfg,
+                screening_counts=dict(axial_domain=0,moment=0,reserve=0,admitted=0))
+    closest=None
     initial=None
     attempts=[]
     for _,top,bot in sorted(pairs,key=lambda p:p[0]):
@@ -191,16 +196,25 @@ def _auto(rows,dims,cfg,material,fyk,evaluate=None,budget=1):
         lower=capacity(top,bot) if top!=bot else upper
         # Require a positive reserve in both directions at this axial load.
         if not (np.all(upper>0) and np.all(lower>0)):
+            result['screening_counts']['axial_domain']+=1
             continue
         mr=np.where(moment>=0,upper,lower)
         ratio=np.abs(moment)/mr
         i=int(ratio.argmax())
         if ratio[i]>1:
+            # Minimise the worst concomitant N-My ratio over rejected pairs.
+            if closest is None or ratio[i]<closest['moment_ratio']:
+                closest=dict(top=top,bottom=bot,governing=rows[i],
+                             MR_at_N_kNm=float(mr[i]),moment_ratio=float(ratio[i]),
+                             within_nm=False,design_eligible=False)
+            result['screening_counts']['moment']+=1
             continue
         from .r03c_beam_reserve import reserve
-        combined=reserve(rows,dims,top,bot,material)
+        combined=reserve(rows,dims,top,bot,material,cfg.get('cot_theta',2.))
         if combined is None:
+            result['screening_counts']['reserve']+=1
             continue
+        result['screening_counts']['admitted']+=1
         def name(layer):
             return ' + '.join(f"{row['count']}Ø{row['diameter_mm']}" for row in layer.get('layers',[layer]))
         label=f"Sup. {name(top)} / Inf. {name(bot)}"
@@ -244,4 +258,6 @@ def _auto(rows,dims,cfg,material,fyk,evaluate=None,budget=1):
                        search=dict(status='limit_reached' if len(attempts)>=budget else 'exhausted',
                                    attempts=attempts,selected=None))
         return initial
+    if closest is not None and not result['screening_counts']['reserve']:
+        result['closest_rejected_nm']=closest
     return result

@@ -1,0 +1,63 @@
+{
+  "standalone_properties": {
+    "Ecm_MPa": 33000,
+    "nu": 0.2,
+    "ks_kN_m3": 16000
+  },
+  "mesh_sets": {
+    "m": [
+      {
+        "names": [
+          "P"
+        ],
+        "step": 0.3,
+        "single_divisions": 8
+      }
+    ]
+  },
+  "elu_selection": "a",
+  "fill_thickness_cap_m": 0.6,
+  "material": {
+    "fcd": 20,
+    "fyd": 434.7826086956522,
+    "E": 33000,
+    "Es": 200000,
+    "fct": 2.9
+  },
+  "fck": 30,
+  "fyk": 500,
+  "limits": {
+    "sigma_c_C": 18,
+    "sigma_c_QP": 13.5,
+    "sigma_s_C": 400,
+    "wk_QP": 0.4
+  },
+  "ground_limits": {
+    "pressure_CAR_kPa": 400,
+    "pressure_ELU_kPa": 600,
+    "settlement_QP_mm": 25
+  },
+  "grade_above_top_m": 0.4,
+  "design": {
+    "P": {
+      "uniform_catalogue": {
+        "cover_mm": 50,
+        "diameters": [
+          16
+        ],
+        "spacings": [
+          125
+        ]
+      },
+      "asw_by_direction": {
+        "X": 0,
+        "Y": 0
+      }
+    }
+  },
+  "load_patches_wkt": {
+    "P": [
+      "POLYGON ((-0.2 -0.2,0.2 -0.2,0.2 0.2,-0.2 0.2,-0.2 -0.2))"
+    ]
+  }
+}

@@ -1,4 +1,4 @@
-name: FootingsEC7 v3.1.0 release qualification
+name: FootingsEC7 v3.5.0 release qualification
 
 on:
   push:
@@ -53,6 +53,8 @@ jobs:
       - name: Public regression suite
         run: |
           xvfb-run -a python -m pytest -q --junitxml=full-tests.xml
+      - name: Check beam joints
+        run: PYTHONPATH=. python tests/check_joint_transfer_350.py
       - name: Linux test evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -112,12 +114,12 @@ jobs:
           if ($result.design_eligible -ne $false -or !(Test-Path synthetic-results/R03C_resultados.xlsx)) { throw 'Missing or invalid study outputs' }
       - name: Build Windows distribution
         run: |
-          & ./.venv/Scripts/python.exe -m validacao.package_r03c_preview --source . --output preview/FootingsEC7_v3.1.0_Windows_x64.zip --commit $env:GITHUB_SHA
+          & ./.venv/Scripts/python.exe -m validacao.package_r03c_preview --source . --output preview/FootingsEC7_v3.5.0_Windows_x64.zip --commit $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { throw 'Preview package failed' }
       - name: Validate clean extracted distribution with motor
         run: |
           $extract = Join-Path $env:RUNNER_TEMP 'FootingsEC7 R03C validação'
-          Expand-Archive -LiteralPath preview/FootingsEC7_v3.1.0_Windows_x64.zip -DestinationPath $extract
+          Expand-Archive -LiteralPath preview/FootingsEC7_v3.5.0_Windows_x64.zip -DestinationPath $extract
           $verify = (Resolve-Path ./validacao/verify_extracted_rc.py).Path
           Push-Location $extract
           try {
@@ -136,21 +138,21 @@ jobs:
             } finally { $proc.Dispose() }
             $record = Get-Content resultados/R03C_resultados.json -Raw -Encoding UTF8 | ConvertFrom-Json
             if ($record.design_eligible -ne $false -or !(Test-Path resultados/R03C_memoria_estudo.pdf) -or !(Test-Path resultados/R03C_resultados.xlsx)) { throw 'Invalid extracted preview outputs' }
-            & ./.venv/Scripts/python.exe -E -s $verify '3.1.0'
+            & ./.venv/Scripts/python.exe -E -s $verify '3.5.0'
             if ($LASTEXITCODE -ne 0) { throw 'Extracted beam regression failed' }
             Write-Host 'PASS_EXTRACTED_R03C_PREVIEW'
           } finally { Pop-Location }
       - name: Windows release archive
         uses: actions/upload-artifact@v4
         with:
-          name: FootingsEC7-v3.1.0-Windows-x64
-          path: preview/FootingsEC7_v3.1.0_Windows_x64.zip
+          name: FootingsEC7-v3.5.0-Windows-x64
+          path: preview/FootingsEC7_v3.5.0_Windows_x64.zip
           if-no-files-found: error
           retention-days: 14
       - name: Windows launcher and test evidence
         uses: actions/upload-artifact@v4
         with:
-          name: FootingsEC7-v3.1.0-Windows-evidence
+          name: FootingsEC7-v3.5.0-Windows-evidence
           path: |
             FootingsEC7.exe
             r03c-tests.xml
@@ -174,28 +176,32 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: FootingsEC7-v3.1.0-Windows-x64
+          name: FootingsEC7-v3.5.0-Windows-x64
           path: release
       - name: Verify and publish the versioned Windows archive
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          grep -Fx 'VERSION = "3.1.0"' footingsec7/data.py
-          test -f release/FootingsEC7_v3.1.0_Windows_x64.zip
+          grep -Fx 'VERSION = "3.5.0"' footingsec7/data.py
+          test -f release/FootingsEC7_v3.5.0_Windows_x64.zip
           python - <<'PY'
           from validacao.package_r03c_preview import verify
           import json, os, zipfile
-          path='release/FootingsEC7_v3.1.0_Windows_x64.zip'
+          path='release/FootingsEC7_v3.5.0_Windows_x64.zip'
           assert verify(path)
           with zipfile.ZipFile(path) as z:
               build=json.loads(z.read('BUILD.json'))
-              assert build['commit']==os.environ['GITHUB_SHA'] and build['program_version']=='3.1.0'
+              assert build['commit']==os.environ['GITHUB_SHA'] and build['program_version']=='3.5.0'
               assert build['design_eligible'] is False
           PY
-          if gh release view v3.1.0 >/dev/null 2>&1; then
-            echo 'Release v3.1.0 already exists; refusing to overwrite.'
+          if gh release view v3.5.0 >/dev/null 2>&1; then
+            echo 'Release v3.5.0 already exists; refusing to overwrite.'
             exit 1
           fi
-          (cd release && sha256sum FootingsEC7_v3.1.0_Windows_x64.zip > SHA256SUMS.txt)
-          gh release create v3.1.0 release/FootingsEC7_v3.1.0_Windows_x64.zip release/SHA256SUMS.txt --target "$GITHUB_SHA" --title "FootingsEC7 v3.1.0 — Windows x64" --notes-file RELEASE_NOTES.md --latest
+          cp docs/FootingsEC7_Manual_Utilizacao_v3.5.0_Rev07.pdf release/
+          (cd release && sha256sum FootingsEC7_v3.5.0_Windows_x64.zip FootingsEC7_Manual_Utilizacao_v3.5.0_Rev07.pdf > SHA256SUMS.txt)
+          gh release create v3.5.0 release/FootingsEC7_v3.5.0_Windows_x64.zip release/SHA256SUMS.txt release/FootingsEC7_Manual_Utilizacao_v3.5.0_Rev07.pdf --target "$GITHUB_SHA" --title "FootingsEC7 v3.5.0 — Windows x64" --notes-file RELEASE_NOTES.md --latest
+          gh release view v3.5.0 --json url,isDraft,isPrerelease,assets --jq '{url,isDraft,isPrerelease,files:[.assets[].name]}'
+          gh release download v3.5.0 --dir downloaded
+          (cd downloaded && sha256sum -c SHA256SUMS.txt)

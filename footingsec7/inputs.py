@@ -286,11 +286,14 @@ def _detect_table_rows_from_text(text: str) -> List[List[str]]:
         return [re.split(r"\s{2,}", line.strip()) for line in lines]
 
 
-def reaction_rows_from_matrix(matrix: Sequence[Sequence[Any]]) -> List[ReactionRow]:
-    rows = [list(row) for row in matrix if any(str(v or "").strip() for v in row)]
-    if len(rows) < 2:
+def reaction_rows_from_matrix(matrix: Iterable[Sequence[Any]]) -> List[ReactionRow]:
+    rows = ((i, row) for i, row in enumerate(matrix, 1)
+            if any(v is not None and str(v).strip() for v in row))
+    header = next(rows, (0, None))[1]
+    if header is None:
         raise CalculationError("A tabela de reacções deve conter cabeçalho e pelo menos uma linha de dados.")
-    headers = [_normalise_header(v) for v in rows[0]]
+    titles = header
+    headers = [_normalise_header(v) for v in titles]
     index: Dict[str, int] = {}
     unit_factors: Dict[str, float] = {}
     for i, header in enumerate(headers):
@@ -299,7 +302,7 @@ def reaction_rows_from_matrix(matrix: Sequence[Sequence[Any]]) -> List[ReactionR
                 raise CalculationError(f"Coluna duplicada {header}: risco de trocar componentes da reação.")
             index[header] = i
             if header in {"FX", "FY", "FZ", "MX", "MY", "MZ"}:
-                unit_factors[header] = _header_reaction_factor(rows[0][i], header)
+                unit_factors[header] = _header_reaction_factor(titles[i], header)
     if "NODECASE" not in index and not ({"NODE", "CASE"} <= set(index)):
         raise CalculationError("Não foi identificada a coluna 'Node/Case' nem as colunas separadas 'Node' e 'Case'.")
     missing = [name for name in ("FX", "FY", "FZ", "MX", "MY", "MZ") if name not in index]
@@ -307,8 +310,15 @@ def reaction_rows_from_matrix(matrix: Sequence[Sequence[Any]]) -> List[ReactionR
         raise CalculationError("Faltam colunas na tabela de reacções: " + ", ".join(missing))
 
     result: List[ReactionRow] = []
-    for line_number, raw in enumerate(rows[1:], start=2):
-        padded = list(raw) + [""] * max(0, len(headers) - len(raw))
+    # Cache only text within this import. Keep units in the key and never
+    # merge numeric zeros, signed zeros or booleans from Excel.
+    cached_text = lru_cache(maxsize=2048)(_parse_number)
+    def component(value, *, expected, header_factor):
+        parse = cached_text if isinstance(value, str) else _parse_number
+        return parse(value, expected=expected, header_factor=header_factor)
+
+    for line_number, raw in rows:
+        padded = raw if len(raw) >= len(headers) else list(raw) + [""] * (len(headers) - len(raw))
         first_cell = str(padded[0] if padded else "").strip()
         # Exportações do Robot podem anexar, após a tabela de reacções, blocos
         # de controlo globais («Case ...», «Sum of val.», «Precision», etc.).
@@ -330,12 +340,12 @@ def reaction_rows_from_matrix(matrix: Sequence[Sequence[Any]]) -> List[ReactionR
             continue
         try:
             values = [
-                _parse_number(padded[index["FX"]], expected='force', header_factor=unit_factors["FX"]),
-                _parse_number(padded[index["FY"]], expected='force', header_factor=unit_factors["FY"]),
-                _parse_number(padded[index["FZ"]], expected='force', header_factor=unit_factors["FZ"]),
-                _parse_number(padded[index["MX"]], expected='moment', header_factor=unit_factors["MX"]),
-                _parse_number(padded[index["MY"]], expected='moment', header_factor=unit_factors["MY"]),
-                _parse_number(padded[index["MZ"]], expected='moment', header_factor=unit_factors["MZ"]),
+                component(padded[index["FX"]], expected='force', header_factor=unit_factors["FX"]),
+                component(padded[index["FY"]], expected='force', header_factor=unit_factors["FY"]),
+                component(padded[index["FZ"]], expected='force', header_factor=unit_factors["FZ"]),
+                component(padded[index["MX"]], expected='moment', header_factor=unit_factors["MX"]),
+                component(padded[index["MY"]], expected='moment', header_factor=unit_factors["MY"]),
+                component(padded[index["MZ"]], expected='moment', header_factor=unit_factors["MZ"]),
             ]
             parsed = ReactionRow(
                 node=node, case=case, label=label,
@@ -356,7 +366,14 @@ def reaction_rows_from_text(text: str) -> List[ReactionRow]:
     # Para tabelas alinhadas apenas por espaços, a leitura directa por linha é
     # mais robusta do que inferir separadores. Este caminho também tolera texto
     # auxiliar como «ELU Avb Ok».
-    lines = [line.rstrip("\r") for line in str(text or "").splitlines() if line.strip()]
+    from itertools import islice, chain
+    source = (line for line in io.StringIO(str(text or ""), newline="") if line.strip())
+    sample = list(islice(source, 3))
+    if any("\t" in line for line in sample):
+        return reaction_rows_from_matrix(line.rstrip("\r\n").split("\t") for line in chain(sample, source))
+    if any(";" in line for line in sample):
+        return reaction_rows_from_matrix(csv.reader(chain(sample, source), delimiter=";"))
+    lines = [line.rstrip("\r\n") for line in chain(sample, source)]
     if not lines:
         raise CalculationError("A área de transferência não contém uma tabela.")
 
@@ -518,20 +535,57 @@ def _read_csv_text(path: str) -> Tuple[str, str]:
     raise CalculationError(f"Não foi possível determinar a codificação do CSV: {last_error}")
 
 
+def _open_reaction_book(path):
+    """Read single-sheet exports once, including rows beyond stale dimensions."""
+    import openpyxl
+    if openpyxl.__version__ != '3.1.5':
+        return openpyxl.load_workbook(path, read_only=True, data_only=True)
+
+    # Version-specific adapter. Keep cell decoding, styles, dates and shared
+    # strings in openpyxl. Never patch global reader classes.
+    from openpyxl.reader.excel import ExcelReader
+    from openpyxl.worksheet._read_only import ReadOnlyWorksheet
+
+    class StreamingSheet(ReadOnlyWorksheet):
+        def _get_size(self):
+            # For dimensionless sheets the default probe scans all rows.
+            self.reset_dimensions()
+
+    class ReactionReader(ExcelReader):
+        def read_worksheets(self):
+            if len(self.parser.sheets) != 1:
+                return super().read_worksheets()
+            entries = list(self.parser.find_sheets())
+            if len(entries) != 1:
+                raise CalculationError("O livro não contém uma folha de reações válida.")
+            sheet, rel = entries[0]
+            if not rel.Type.endswith('/worksheet') or rel.target not in self.valid_files:
+                raise CalculationError("A folha de reações não é uma tabela válida.")
+            ws = StreamingSheet(self.wb, sheet.name, rel.target, self.shared_strings)
+            ws.sheet_state = sheet.state
+            self.wb._sheets.append(ws)
+
+    reader = ReactionReader(path, read_only=True, data_only=True)
+    try:
+        reader.read()
+        return reader.wb
+    except Exception:
+        reader.archive.close()
+        raise
+
+
 def reaction_rows_from_file(path: str) -> List[ReactionRow]:
     suffix = Path(path).suffix.lower()
     if suffix == ".xlsx":
         try:
-            from openpyxl import load_workbook
+            wb = _open_reaction_book(path)
         except ImportError as exc:
             raise CalculationError("A importação XLSX requer openpyxl: pip install openpyxl") from exc
-        wb = load_workbook(path, read_only=True, data_only=True)
         try:
             ws = wb.active
-            matrix = [list(row) for row in ws.iter_rows(values_only=True)]
+            return reaction_rows_from_matrix(ws.iter_rows(values_only=True))
         finally:
             wb.close()
-        return reaction_rows_from_matrix(matrix)
     if suffix == ".csv":
         text, _encoding = _read_csv_text(path)
         return reaction_rows_from_text(text)

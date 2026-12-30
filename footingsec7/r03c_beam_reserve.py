@@ -15,7 +15,8 @@ def layer_resistance(h,width,comp,tens,mat,face=0.):
     return resistance(h,axes,areas,mat)
 
 
-def reserve(rows,dims,top,bot,mat):
+def reserve(rows,dims,top,bot,mat,cot=2.):
+    if type(cot) not in (int,float) or not 1<=cot<=2.5:raise ValueError('Invalid cot_theta')
     _,width,height=dims
     b,h=1000*width,1000*height
     axis=max(top['axis_mm'],bot['axis_mm'])
@@ -31,8 +32,8 @@ def reserve(rows,dims,top,bot,mat):
     worst=None
     largest_shift=None
     for torque,group in sorted(groups.items(),reverse=True):
-        # cot(theta)=2 as in the two-leg link check. Reserve each wall independently.
-        density=torque*1e6/(ak*mat.fyd)
+        # Reserve each wall independently.
+        density=torque*1e6*cot/(2*ak*mat.fyd)
         face=density*(b-t)
         side=density*(h-t)
         if face>=min(layer['area_mm2'] for layer in outer):
@@ -53,7 +54,7 @@ def reserve(rows,dims,top,bot,mat):
             for sign,cap,key in ((1,upper[i],'positive'),(-1,lower[i],'negative')):
                 local=max(0.,sign*a['My'])
                 limit_m=r['span_moments'][key]
-                increment=min(abs(a['Vz'])*z/1000,max(0.,limit_m-local)) if sign*a['My']>=0 else 0.
+                increment=min(abs(a['Vz'])*cot*z/2000,max(0.,limit_m-local)) if sign*a['My']>=0 else 0.
                 if largest_shift is None or increment>largest_shift['shift_kNm']:
                     largest_shift=dict(trace=r,shift_kNm=increment,limit_kNm=limit_m)
                 demand=local+increment
@@ -64,6 +65,6 @@ def reserve(rows,dims,top,bot,mat):
                     worst=dict(trace=r,face='sup.' if sign>0 else 'inf.',ratio=ratio,
                         shift_kNm=increment,demand_kNm=demand,capacity_kNm=float(cap),
                         torsion_per_horizontal_face_mm2=face,torsion_per_side_mm2=side)
-    peak=max(groups)*1e6/(ak*mat.fyd)
+    peak=max(groups)*1e6*cot/(2*ak*mat.fyd)
     return dict(governing=worst,largest_shift=largest_shift,max_per_side_mm2=peak*(h-t),
                 max_per_horizontal_face_mm2=peak*(b-t),side_detail_pending=bool(peak))

@@ -82,9 +82,40 @@ def service(h,y,As,mat,p,qp,*,cover,spacing,phi,signed_face=False,face_layers=1)
     y,As=_inputs(h,y,As,mat);p=np.asarray(p,float);qp=np.asarray(qp,bool)
     if (p.ndim!=2 or p.shape[1]!=2 or not len(p) or qp.shape!=(len(p),) or not np.isfinite(np.r_[p.ravel(),cover,spacing,phi]).all()
             or (not signed_face and np.any(p[:,1]<0)) or min(cover,spacing,phi)<=0 or spacing<100):raise ValueError('Invalid service inputs')
-    if face_layers not in (1,2) or (face_layers==2 and
-            (not signed_face or len(y)<3 or not y[0]>y[1]>h/2 or As[1]<=0)):
+    if face_layers not in (1,2,3) or (face_layers>=2 and
+            (not signed_face or len(y)<=face_layers or not np.all(np.diff(y[:face_layers])<0) or y[face_layers-1]<=h/2 or np.any(As[:face_layers]<=0))):
         raise ValueError('Invalid service face layers')
+    B=1000.;E,ES,FCT=mat.E,mat.Es,mat.fct
+    aa,et,l,r,res=cracked_state(h,y,As,mat,p)
+    sig=np.maximum(0,ES*et[:,0]);sigmax=np.maximum(0,ES*et.max(1));sigc=np.maximum(0,-E*np.minimum(aa[:,0]-.5*aa[:,1],aa[:,0]+.5*aa[:,1]))
+    x=(r-l)*h;heff=np.maximum(1e-6,np.minimum(np.minimum(2.5*(cover+phi/2),(h-x)/3),h/2));rho=As[0]/(B*heff)
+    e1=np.maximum(0,aa[:,0]+.5*abs(aa[:,1]));e2=np.maximum(0,aa[:,0]-.5*abs(aa[:,1]));k2=.5*(1+e2/np.maximum(e1,1e-30))
+    sr=3.4*cover+.8*k2*.425*phi/rho;sr=np.where(spacing>5*(cover+phi/2),1.3*(h-x),sr);kt=np.where(qp,.4,.6)
+    wk=sr*np.maximum(0,np.maximum(.6*sig/ES,(sig-kt*FCT/rho*(1+(ES/E)*rho))/ES))
+    if face_layers>=2:
+        # Preliminary upper estimate for multiple rows of equal bar diameter.
+        # Equilibrium uses all rows. For crack spacing credit only the
+        # outer steel and use the centroid depth to bound the effective area.
+        # Omitting tension stiffening avoids reducing strain when rho decreases.
+        sig=np.maximum(0,ES*et[:,:face_layers].max(axis=1))
+        depth=h-np.average(y[:face_layers],weights=As[:face_layers])
+        heff=np.maximum(1e-6,np.minimum(np.minimum(2.5*depth,(h-x)/3),h/2))
+        sr=3.4*cover+.8*k2*.425*phi*B*heff/As[0]
+        sr=np.where(spacing>5*(cover+phi/2),1.3*(h-x),sr)
+        wk=sr*sig/ES
+    if signed_face:
+        sigmax=sig
+        sigc=np.maximum(0,-E*(aa[:,0]+.5*aa[:,1]))
+    result=dict(sigma_s=sigmax,sigma_c=sigc,wk=wk,residual=res,k2=k2,design_eligible=False)
+    return result
+
+
+def cracked_state(h,y,As,mat,p):
+    """Signed cracked elastic strain state for a unit-width strip."""
+    y,As=_inputs(h,y,As,mat)
+    p=np.asarray(p,float)
+    if p.ndim!=2 or p.shape[1]!=2 or not len(p) or not np.isfinite(p).all():
+        raise ValueError('Invalid section actions')
     B=1000.;E,ES,FCT=mat.E,mat.Es,mat.fct;t=y/h-.5;N=p[:,0]*1000;M=p[:,1]*1e6/h;target=np.c_[N,M];A=B*h
     aa=np.c_[N/(E*A+ES*As.sum()),M/(E*A/12+ES*np.sum(As*t*t))]
     def calc(v,*,tangent=True):
@@ -111,23 +142,4 @@ def service(h,y,As,mat,p,qp,*,cover,spacing,phi,signed_face=False,face_layers=1)
         aa[idx]=trial
     f,_,_,_,et,l,r=calc(aa,tangent=False);res=np.linalg.norm(f-target,axis=1)
     if not np.isfinite(res).all() or res.max()>=.05:raise RuntimeError('Cracked section equilibrium not demonstrated')
-    sig=np.maximum(0,ES*et[:,0]);sigmax=np.maximum(0,ES*et.max(1));sigc=np.maximum(0,-E*np.minimum(aa[:,0]-.5*aa[:,1],aa[:,0]+.5*aa[:,1]))
-    x=(r-l)*h;heff=np.maximum(1e-6,np.minimum(np.minimum(2.5*(cover+phi/2),(h-x)/3),h/2));rho=As[0]/(B*heff)
-    e1=np.maximum(0,aa[:,0]+.5*abs(aa[:,1]));e2=np.maximum(0,aa[:,0]-.5*abs(aa[:,1]));k2=.5*(1+e2/np.maximum(e1,1e-30))
-    sr=3.4*cover+.8*k2*.425*phi/rho;sr=np.where(spacing>5*(cover+phi/2),1.3*(h-x),sr);kt=np.where(qp,.4,.6)
-    wk=sr*np.maximum(0,np.maximum(.6*sig/ES,(sig-kt*FCT/rho*(1+(ES/E)*rho))/ES))
-    if face_layers==2:
-        # Preliminary upper estimate for two rows of equal bar diameter.
-        # Equilibrium uses both rows. For crack spacing credit only the
-        # outer steel and use the centroid depth to bound the effective area.
-        # Omitting tension stiffening avoids reducing strain when rho decreases.
-        sig=np.maximum(0,ES*et[:,:2].max(axis=1))
-        depth=h-np.average(y[:2],weights=As[:2])
-        heff=np.maximum(1e-6,np.minimum(np.minimum(2.5*depth,(h-x)/3),h/2))
-        sr=3.4*cover+.8*k2*.425*phi*B*heff/As[0]
-        sr=np.where(spacing>5*(cover+phi/2),1.3*(h-x),sr)
-        wk=sr*sig/ES
-    if signed_face:
-        sigmax=sig
-        sigc=np.maximum(0,-E*(aa[:,0]+.5*aa[:,1]))
-    return dict(sigma_s=sigmax,sigma_c=sigc,wk=wk,residual=res,k2=k2,design_eligible=False)
+    return aa,et,l,r,res

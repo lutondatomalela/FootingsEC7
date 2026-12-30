@@ -829,8 +829,13 @@ def bearing_resistance_ec7(
         cu_d = soil.cu_k / gamma_cu
         bc = max(0.0, 1.0 - 2.0 * alpha / (math.pi + 2.0))
         sc = 1.0 + 0.2 * (Bp / Lp)
-        ratio = H / (Aeff * cu_d) if Aeff * cu_d > EPS else math.inf
-        ic = 0.0 if ratio > 1.0 else 0.5 * (1.0 + math.sqrt(max(0.0, 1.0 - ratio)))
+        if not math.isfinite(cu_d) or cu_d <= 0 or not math.isfinite(H) or H > Aeff * cu_d:
+            raise CalculationError(
+                "EC7, Anexo D.3 fora do domínio. Exige cu,d positivo e H ≤ A′ × cu,d. "
+                "Capacidade resistente não demonstrada."
+            )
+        ratio = H / (Aeff * cu_d)
+        ic = 0.5 * (1.0 + math.sqrt(max(0.0, 1.0 - ratio)))
         resistance_pressure = (math.pi + 2.0) * cu_d * bc * sc * ic + q_total
         result.update({
             "cu_d": cu_d, "bc": bc, "sc": sc, "ic": ic,
@@ -857,6 +862,8 @@ def sliding_resistance_ec7(
     combination: str,
     condition: str,
 ) -> Dict[str, Any]:
+    if combination not in ("C1","C2") or condition not in ("drained","undrained"):
+        raise CalculationError("Combinação ou condição de drenagem EC7 desconhecida.")
     eq = base_equilibrium(action, geo, soil, dead_factor=1.0)
     H = eq["H"]
     if eq["V_effective"] <= EPS:

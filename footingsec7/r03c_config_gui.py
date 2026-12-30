@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import math
 import tkinter as tk
-from tkinter import ttk,filedialog,messagebox,simpledialog
+from tkinter import font as tkfont,ttk,filedialog,messagebox,simpledialog
 from .r03c_config import FIELDS,proposed_values,build_settings
 
 
@@ -33,8 +33,13 @@ class ConfigWindow:
         ttk.Button(form,text='Gerar configuração para revisão',command=self.generate).grid(row=len(FIELDS)+3,column=0,columnspan=2,sticky='w',pady=10)
         adv=ttk.Frame(book,padding=8);book.add(adv,text='Revisão e configuração avançada');self.book=book;self.adv=adv
         self.tree=ttk.Treeview(adv,columns=('type','value'),show='tree headings',selectmode='browse');self.tree.heading('#0',text='Parâmetro');self.tree.heading('type',text='Tipo');self.tree.heading('value',text='Valor');self.tree.column('#0',width=280);self.tree.column('type',width=75,stretch=False);self.tree.column('value',width=470)
+        sx=ttk.Scrollbar(adv,orient='horizontal',command=self.tree.xview)
+        sx.pack(side='bottom',fill='x')
+        self.tree.configure(xscrollcommand=sx.set)
+        self.tree.column('#0',minwidth=260)
+        self.tree.column('type',minwidth=90,width=90)
         sy=ttk.Scrollbar(adv,command=self.tree.yview);self.tree.configure(yscrollcommand=sy.set);sy.pack(side='right',fill='y');self.tree.pack(fill='both',expand=True);self.tree.bind('<Double-1>',lambda _:self.edit())
-        bar=ttk.Frame(base);bar.pack(fill='x',pady=(8,0))
+        bar=ttk.Frame(adv);bar.pack(side='bottom',fill='x',pady=(8,0),before=sx)
         for label,cmd in [('Editar valor',self.edit),('Adicionar',self.add),('Remover',self.remove),('Vigas…',self.beams),('Guardar como…',self.save)]:ttk.Button(bar,text=label,command=cmd).pack(side='left',padx=(0,6))
         self.refresh()
         if initial is not None:book.select(adv)
@@ -61,7 +66,12 @@ class ConfigWindow:
 
     def refresh(self):
         self.tree.delete(*self.tree.get_children());self.paths={}
+        font=tkfont.Font(root=self.root,font=ttk.Style(self.root).lookup('Treeview','font') or 'TkDefaultFont')
+        widths=[260,240]
         def item(parent,key,v,path):
+            widths[0]=max(widths[0],font.measure(str(key))+25*(len(path)+1)+12)
+            if not isinstance(v,(dict,list)):
+                widths[1]=max(widths[1],font.measure(str(v))+24)
             typ='objeto' if isinstance(v,dict) else 'lista' if isinstance(v,list) else 'nulo' if v is None else 'lógico' if isinstance(v,bool) else 'número' if isinstance(v,(int,float)) else 'texto'
             i=self.tree.insert(parent,'end',text=str(key),values=(typ,'' if isinstance(v,(dict,list)) else str(v)),open=len(path)<2);self.paths[i]=path
             if isinstance(v,dict):
@@ -69,6 +79,10 @@ class ConfigWindow:
             elif isinstance(v,list):
                 for k,x in enumerate(v):item(i,k,x,path+(k,))
         if self.data is not None:item('','Configuração',self.data,())
+
+        for column,width in zip(('#0','value'),widths):
+            self.tree.column(column,minwidth=width,width=width)
+        self.tree.xview_moveto(0)
 
     def selected(self):
         sel=self.tree.selection()

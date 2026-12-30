@@ -152,6 +152,35 @@ class FootingsEC7GUI:
         self._build()
         self.load_project_to_gui(ProjectData(layers=[],action_reference_policy="footing_top",independent_mef_settings={"enabled":True}))
 
+        self._mark_project_clean()
+        self.root.protocol("WM_DELETE_WINDOW", self._close_editor)
+
+    def _mark_project_clean(self, project=None):
+        try:
+            self._saved_inputs = asdict(project if project is not None else self.project_from_gui())
+        except Exception:
+            # Incomplete imported inputs must still be protected on exit.
+            self._saved_inputs = None
+
+    def _allow_project_change(self, action):
+        try:
+            if self._saved_inputs == asdict(self.project_from_gui()):
+                return True
+        except Exception:
+            # Invalid edits must be recoverable even when saving is impossible.
+            pass
+        answer = messagebox.askyesnocancel(
+            APP_NAME, f"Guardar as alterações antes de {action}?",
+            detail="Sim guarda o projeto. Não descarta as alterações. Cancelar mantém a edição.",
+            default=messagebox.CANCEL, parent=self.root)
+        if answer is None:
+            return False
+        return not answer or bool(self.save_project())
+
+    def _close_editor(self):
+        if self._allow_project_change("fechar"):
+            self.root.destroy()
+
     def _set_application_icon(self) -> None:
         """Usa o ícone do pacote, mantendo arranque se os recursos não estiverem."""
         asset_dir = Path(__file__).resolve().parent
@@ -265,7 +294,7 @@ class FootingsEC7GUI:
         )
         self._navigation = {}
         for key,title in sections:
-            if key in ("results","opensees","help"):
+            if key in ("results","help"):
                 frame = ttk.Frame(self.notebook,padding=8)
             else:
                 sf=ScrollableFrame(self.notebook)
@@ -308,6 +337,10 @@ class FootingsEC7GUI:
         self._build_site_plan_tab()
         self._build_results_tab()
         self._build_opensees_tab()
+        for key in ('opensees','plan'):
+            sf=self.tabs[key+'_container']
+            sf.canvas.bind('<Configure>',lambda e,sf=sf:sf.canvas.itemconfigure(
+                sf.window,height=max(e.height,sf.inner.winfo_reqheight())),add='+')
         self._build_help_tab()
         self.materials_panel.pack(fill="x",padx=4,pady=(6,12))
         self._show_foundation_form()
@@ -975,11 +1008,16 @@ class FootingsEC7GUI:
             index=self.notebook.index(self.notebook.select())
             tab=self.notebook.tabs()[index]
             scroll=None
-            for key in ("project","geometry","soil","actions","layers"):
+            for key in ("project","geometry","soil","actions","layers","plan","opensees"):
                 sf=self.tabs.get(key+"_container")
                 if sf is not None and str(sf)==tab:
                     scroll=sf
                     break
+            if scroll is not None and (isinstance(cursor,tk.Canvas) and cursor is not scroll.canvas):
+                return None
+            if scroll is not None and event.state & 1:
+                scroll.canvas.xview_scroll(-3 if event.num==4 or event.delta>0 else 3,"units")
+                return "break"
             if scroll is None and tab==str(self.tabs["results"]):
                 if hasattr(self,"ext_results_scroll") and self.results_mode_tabs.select()==str(self.ext_results_frame):
                     scroll=self.ext_results_scroll
@@ -7058,12 +7096,15 @@ DOMÍNIO DE APLICAÇÃO E LIMITAÇÕES
         if self._network_calculation_busy or self._network_mesh_busy or self._extended_busy or any(t is not None and t.is_alive() for t in (self._project_export_worker,self._export_worker,self._auto_worker,self._batch_worker)):
             messagebox.showwarning(APP_NAME, "Aguarde a conclusão ou cancele a operação atual antes de mudar de projeto.")
             return
+        if not self._allow_project_change("criar um projeto"):
+            return
         self.project_path = None
         self._workspace_meta = {"revision": 0, "history": []}
         self.result = None
         self.batch_result = None
         self.batch_results_frame.pack_forget()
         self.load_project_to_gui(ProjectData(layers=[],action_reference_policy="footing_top",independent_mef_settings={"enabled":True}))
+        self._mark_project_clean()
         self._refresh_workspace_label()
         self.status_var.set("Novo projeto criado — guardar revisões para preservar os nós e alterações")
 
@@ -7075,19 +7116,23 @@ DOMÍNIO DE APLICAÇÃO E LIMITAÇÕES
         if not path:
             return
         try:
+            if not self._allow_project_change("abrir o projeto"):
+                return
             project, meta = read_project_workspace(path)
             self.batch_results_frame.pack_forget()
             self.load_project_to_gui(project)
             self.project_path = path
             self._workspace_meta = meta
             self.result = None
+            self.batch_result = None
+            self._mark_project_clean()
             self._refresh_workspace_label()
             self.status_var.set(f"Projeto aberto: {Path(path).name} | Rev. {meta['revision']}")
         except Exception as exc:
             messagebox.showerror(APP_NAME, f"Não foi possível abrir o projeto:\n{exc}")
 
-    def save_project(self, label: str = "") -> None:
-        if not self._site_update_active_registry():return
+    def save_project(self, label: str = "") -> bool:
+        if not self._site_update_active_registry():return False
         path = self.project_path
         if not path:
             return self.save_project_as(label=label)
@@ -7101,19 +7146,22 @@ DOMÍNIO DE APLICAÇÃO E LIMITAÇÕES
                 self.status_var.set(f"Projeto já atualizado: {Path(path).name} — sem alterações desde a última gravação")
             else:
                 self.status_var.set(f"Revisão {meta['revision']} guardada: {Path(path).name} — anteriores recuperáveis em Histórico")
+            self._mark_project_clean(project)
+            return True
         except Exception as exc:
             messagebox.showerror(APP_NAME, f"Falha ao guardar:\n{exc}")
+            return False
 
-    def save_project_as(self, label: str = "") -> None:
-        if not self._site_update_active_registry():return
+    def save_project_as(self, label: str = "") -> bool:
+        if not self._site_update_active_registry():return False
         path = filedialog.asksaveasfilename(title="Guardar projeto como...", defaultextension=".json",
                 initialfile=Path(self.project_path).name if self.project_path else "Projeto_FootingsEC7.json",
                 filetypes=[("Projeto FootingsEC7", "*.json")])
         if not path:
-            return
+            return False
         if Path(path).exists() and str(Path(path).resolve()) != str(Path(self.project_path or "").resolve()):
             if not messagebox.askyesno(APP_NAME, "O ficheiro já existe. Guardar por cima?\nO histórico existente será preservado."):
-                return
+                return False
         try:
             project = self.project_from_gui()
             carry = self._workspace_meta if not Path(path).exists() else None
@@ -7122,8 +7170,11 @@ DOMÍNIO DE APLICAÇÃO E LIMITAÇÕES
             self._workspace_meta = meta
             self._refresh_workspace_label()
             self.status_var.set(f"Projeto guardado: {Path(path).name} — revisão {meta['revision']}")
+            self._mark_project_clean(project)
+            return True
         except Exception as exc:
             messagebox.showerror(APP_NAME, f"Falha ao guardar como:\n{exc}")
+            return False
 
     def save_named_revision(self) -> None:
         try:
@@ -7173,6 +7224,8 @@ DOMÍNIO DE APLICAÇÃO E LIMITAÇÕES
         buttons.place(relx=1, rely=1, x=-18, y=-18, anchor="se")
         def restore():
             if not tree.selection():
+                return
+            if not self._allow_project_change("restaurar a revisão"):
                 return
             row = snapshots[int(tree.selection()[0])]
             project = ProjectData.from_dict(row["project"])

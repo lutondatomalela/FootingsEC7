@@ -14,7 +14,8 @@ def screen_vt(rows, dims, section, cfg, mat, fck, fyk):
     axis=max(section[face]['axis_mm'] for face in ('top','bottom'))
     d=h-axis
     z=.9*d
-    cot=2.
+    cot=cfg.get('cot_theta',2.)
+    if type(cot) not in (int,float) or not 1<=cot<=2.5:raise ValueError('Invalid cot_theta')
     perimeter=max(v.get('layers',[v])[0]['axis_mm'] for v in (section['top'],section['bottom']))
     t=max(b*h/(2*(b+h)),2*perimeter)
     if t>=min(b,h):

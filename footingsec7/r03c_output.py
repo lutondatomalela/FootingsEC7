@@ -25,9 +25,17 @@ def beam_stations(end_actions,length,b,h,unit_weight,factor,*,divisions=1):
     return [(x,at(x)) for x in sorted(set(stations))]
 
 
-def summarize_analysis(plan,analyses,*,pressure_CAR_kPa,pressure_ELU_kPa,settlement_QP_mm,soil_mu,concrete_weight):
+def summarize_analysis(plan,analyses,*,pressure_CAR_kPa,pressure_ELU_kPa,settlement_QP_mm,soil_mu,concrete_weight,designer_pressure_factor=None):
     """Collect envelopes across explicit mesh levels; keep signed extremes and IDs."""
     if not analyses or not np.isfinite([pressure_CAR_kPa,pressure_ELU_kPa,settlement_QP_mm,soil_mu,concrete_weight]).all() or min(pressure_CAR_kPa,pressure_ELU_kPa,settlement_QP_mm,concrete_weight)<=0 or soil_mu<0:raise ValueError('Explicit positive report limits required')
+    basis='explicit_assumed_limit_not_derived_from_admissible_pressure'
+    if designer_pressure_factor is not None:
+        if (type(designer_pressure_factor) not in (int,float)
+                or not np.isfinite(designer_pressure_factor) or designer_pressure_factor<=0
+                or not np.isclose(pressure_CAR_kPa*designer_pressure_factor,
+                                  pressure_ELU_kPa,rtol=1.e-10,atol=1.e-8)):
+            raise ValueError('ELU reference inconsistent with designer pressure factor')
+        basis='designer_factor_times_admissible_pressure'
     pads={n:{} for n in plan.pads};beams={b['name']:{} for b in plan.beams};sliding={};catalogue=None
     def update(dst,key,val,trace,mode='max'):
         val=float(val)
@@ -69,4 +77,4 @@ def summarize_analysis(plan,analyses,*,pressure_CAR_kPa,pressure_ELU_kPa,settlem
     for n,p in pads.items():
         if set(p)!=set(limits):raise ValueError('Missing ELU/CAR/QP envelope')
         for k,lim in limits.items():p[k].update(limit=lim,utilization=p[k]['value']/lim)
-    return dict(pads=pads,beams=beams,sliding=sliding,limits=limits,soil_mu=soil_mu,design_eligible=False,da1_qualified=False,pressure_ELU_basis='explicit_assumed_limit_not_derived_from_admissible_pressure')
+    return dict(pads=pads,beams=beams,sliding=sliding,limits=limits,soil_mu=soil_mu,design_eligible=False,da1_qualified=False,pressure_ELU_basis=basis, designer_pressure_factor=designer_pressure_factor)

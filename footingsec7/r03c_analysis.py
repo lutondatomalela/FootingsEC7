@@ -93,7 +93,7 @@ def _mesh_diagnostic(mesh):
 def analyze_component(project, names, cases, variants, *, step, soil_kt, soil_mu,
                       concrete_weight, fill_pressure, refinement=None,
                       grid_shift=(0.,0.), single_divisions=12,
-                      standalone_properties=None, progress=None, recovery_cases=None):
+                      standalone_properties=None, progress=None, recovery_cases=None, beam_stiffness=None):
     """Rebuild, assemble and solve every variant; abort on any failed state.
     fill_pressure(mesh) returns one kPa value per triangle (mandatory).
     Identical (source case, permanent factor) trajectories are solved once.
@@ -114,11 +114,27 @@ def analyze_component(project, names, cases, variants, *, step, soil_kt, soil_mu
     T=Transfer(mesh)
     sources=catalogue_sources({n:plan.entries[n] for n in names},plan.pads,project['reaction_table']['rows'],cases,action_reference_policy=project['action_reference_policy'])
     F,action_evidence=distribute(T,sources,len(cases))
+    # Explicit study-only input. Never apply modifiers from an imported file.
+    modifiers = {} if beam_stiffness is None else beam_stiffness
+    if not isinstance(modifiers, dict) or set(modifiers) - {b['name'] for b in plan.beams}:
+        raise ValueError('Unknown beam for stiffness study')
+    for values in modifiers.values():
+        if not isinstance(values, dict) or set(values) - {'iy_ratio', 'j_ratio', 'iy_segments'}:
+            raise ValueError('Invalid stiffness keys')
+        ratios = values.get('iy_segments', ())
+        if 'iy_segments' in values and ('iy_ratio' in values or
+                not isinstance(ratios, (tuple,list)) or not 1 <= len(ratios) <= 40):
+            raise ValueError('Invalid segment profile')
+        factors = [v for k,v in values.items() if k != 'iy_segments'] + list(ratios)
+        if any(type(x) not in (int, float) or not 0 < x <= 1 for x in factors):
+            raise ValueError('Invalid beam stiffness ratio')
     beams=[]
     for b in plan.beams:
         if b['start'] in names:
             if b['end'] not in names:raise ValueError('Incomplete beam component')
-            z=T.beam(b['start'],b['end'],b['axis_xy'],b=b['b'],h=b['h']);z['name']=b['name'];beams.append(z)
+            z=T.beam(b['start'],b['end'],b['axis_xy'],b=b['b'],h=b['h']);z['name']=b['name']
+            z.update(modifiers.get(b['name'], {}))
+            beams.append(z)
     fill=np.asarray(fill_pressure(mesh),float)
     S,dead,beam_models=assemble(mesh.xy,mesh.faces,mesh.area,mesh.thickness,beams,E=E*1000,nu=nu,unit_weight=concrete_weight,fill_pressure=fill)
     A,G,points=quadrature(mesh.xy,mesh.faces,mesh.area,mesh.thickness)

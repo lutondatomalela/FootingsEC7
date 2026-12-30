@@ -13,7 +13,10 @@ def shift(z):
     return D
 
 
-def element(points, h, kind='A', b=None, *, E, nu):
+def element(points, h, kind='A', b=None, *, E, nu, iy_ratio=1.0,j_ratio=1.0):
+    if type(j_ratio) not in (int,float) or not 0<j_ratio<=1 or (kind!='C' and j_ratio!=1):raise ValueError('Invalid torsion ratio')
+    if type(iy_ratio) not in (int,float) or not np.isfinite(iy_ratio) or not 0 < iy_ratio <= 1 or (kind!='C' and iy_ratio!=1):
+        raise ValueError('Invalid beam Iy ratio')
     import openseespy.opensees as ops
     ops.wipe()
     try:
@@ -26,8 +29,8 @@ def element(points, h, kind='A', b=None, *, E, nu):
         elif kind=='C':
             ops.geomTransf('Linear',1,0.,0.,1.)
             u,v=sorted([b,h]); J=v*u**3*(1/3-.21*u/v*(1-u**4/(12*v**4)))
-            G=E/(2*(1+nu)); A=b*h; Iy=b*h**3/12; Iz=h*b**3/12
-            ops.element('ElasticTimoshenkoBeam',1,1,2,E,G,A,J,Iy,Iz,A*5/6,A*5/6,1)
+            G=E/(2*(1+nu)); A=b*h; Iy=b*h**3/12*iy_ratio; Iz=h*b**3/12
+            ops.element('ElasticTimoshenkoBeam',1,1,2,E,G,A,J*j_ratio,Iy,Iz,A*5/6,A*5/6,1)
         else:
             raise ValueError('Unsupported element')
         ops.constraints('Plain'); ops.numberer('Plain'); ops.system('FullGeneral'); ops.algorithm('Linear')
@@ -83,10 +86,48 @@ def assemble(xy, fs, ar, h, beams, *, E, nu, unit_weight, fill_pressure):
                     th=np.eye(3)[j-3];uu[:,:3]=np.cross(th,np.c_[xy,np.zeros(N)]);target[:3]=np.cross(th,np.r_[ends[i],-hh/2])
                 if np.max(abs(T[i*6:(i+1)*6]@uu.ravel()-target))>1e-7:
                     raise ValueError('Beam interface does not preserve rigid modes')
-        T=T.tocsr();K=element(ends-ends[0],hh,'C',w,E=E,nu=nu);S=(S+T.T@sp.csr_matrix(K)@T).tocsc()
-        q=unit_weight*w*hh;fd=np.zeros(12);fd[[2,8]]=-q*L/2;ey=np.array([-v[1],v[0],0.]);fd[3:6]=ey*q*L**2/12;fd[9:12]=-ey*q*L**2/12
+        T=T.tocsr()
+        K,fd=beam_pair(ends,w,hh,E,nu,unit_weight,b)
+        S=(S+T.T@sp.csr_matrix(K)@T).tocsc()
+        q=unit_weight*w*hh
         added=(T.T@fd).reshape(N,6)
         if abs(added[:,2].sum()+q*L)>1e-6: raise ValueError('Beam weight not conserved')
         dead+=added;Q=np.array([[v[0],v[1],0],[-v[1],v[0],0],[0,0,1.]])
         beam_models.append((T,K,fd,Q))
     return S,dead,beam_models
+
+
+def beam_pair(ends, width, height, E, nu, unit_weight, options):
+    """Condense equal-length native beam segments and their gravity loads."""
+    ratios=options.get('iy_segments')
+    if 'iy_segments' in options:
+        if ('iy_ratio' in options or not isinstance(ratios,(list,tuple))
+                or not 1<=len(ratios)<=40):
+            raise ValueError('Expected 1..40 Iy ratios without a uniform override')
+    else:
+        ratios=[options.get('iy_ratio',1.)]
+    n=len(ratios)
+    step=(ends[1]-ends[0])/n
+    length=float(np.linalg.norm(step))
+    ey=np.r_[-step[1],step[0],0.]/length
+    q=unit_weight*width*height
+    local=np.zeros(12)
+    local[[2,8]]=-q*length/2
+    local[3:6]=ey*q*length**2/12
+    local[9:12]=-local[3:6]
+    size=6*(n+1)
+    K=np.zeros((size,size))
+    f=np.zeros(size)
+    for i,ratio in enumerate(ratios):
+        ix=slice(i*6,i*6+12)
+        K[ix,ix]+=element(np.array([[0.,0.],step]),height,'C',width,E=E,nu=nu,
+                          iy_ratio=ratio,j_ratio=options.get('j_ratio',1.))
+        f[ix]+=local
+    if n==1:
+        return K,f
+    outer=np.r_[0:6,size-6:size]
+    inner=np.arange(6,size-6)
+    coupling=K[np.ix_(outer,inner)]
+    response=np.linalg.solve(K[np.ix_(inner,inner)],np.column_stack((coupling.T,f[inner])))
+    reduced=K[np.ix_(outer,outer)]-coupling@response[:,:12]
+    return (reduced+reduced.T)/2,f[outer]-coupling@response[:,12]

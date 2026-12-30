@@ -66,7 +66,10 @@ class BeamDialog:
         for name in sorted(names):
             lb.insert('end',name)
         lb.bind('<<ListboxSelect>>',self.load)
-        ttk.Button(base,text='Selecionar todas',command=lambda:lb.selection_set(0,'end')).grid(row=2,column=0,sticky='w')
+        def select_all():
+            lb.selection_set(0,'end')
+            self.load()
+        ttk.Button(base,text='Selecionar todas',command=select_all).grid(row=2,column=0,sticky='w')
         form=ttk.Frame(base)
         form.grid(row=1,column=1,sticky='ew')
         form.columnconfigure(1,weight=1)
@@ -92,6 +95,8 @@ class BeamDialog:
         for label,cmd in [('Cancelar',w.destroy),('Desativar nas selecionadas',lambda:self.apply(True)),
                           ('Aplicar às selecionadas',self.apply)]:
             ttk.Button(bar,text=label,command=cmd).pack(side='left',padx=3)
+        if lb.size()==1:
+            select_all()
         w.grab_set()
 
     def selected(self):

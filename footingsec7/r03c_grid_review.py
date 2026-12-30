@@ -1,5 +1,6 @@
 """Read-only mesh comparison. Never substitutes the selected analysis mesh."""
 import numpy as np
+from .r03c_quality import improve, measure
 import shapely
 from .r03c_geometry import mesh_component
 from .r03c_registry import read_registry
@@ -28,6 +29,7 @@ def review(project,settings,emit):
                     (round(-step*.1,6),round(step*.1,6)),
                     (round(step*.2,6),round(step*.2,6))]))
             valid=[]
+            candidates=[]
             for i,trial in enumerate(dict.fromkeys(trials)):
                 label='Atual' if i==0 else 'Alternativa'
                 try:
@@ -45,6 +47,17 @@ def review(project,settings,emit):
                 valid.append((ratio,-float(height.min()),i,trial))
                 emit(f'{label} {trial} m | {len(tri)} triângulos | altura mínima '
                      f'{1000*height.min():.6g} mm | razão máxima lado/altura {ratio:.6g}')
+                try:
+                    candidate,changes=improve(m,threshold=10)
+                    _,after=measure(candidate.xy,candidate.faces)
+                except ValueError as exc:
+                    emit(f'Simulação de diagonais indisponível | {exc}')
+                    continue
+                count=int((side/height>50).sum())
+                candidates.append((float(after.max()),i,trial))
+                emit(f'Simulação de {len(changes)} trocas interiores | razão máxima {after.max():.6g} | triângulos com razão > 50 antes e depois: {count} / {int((after>50).sum())}')
+            if len(candidates)>1:
+                emit(f'Menor razão após trocas simuladas | deslocamento da grelha {list(min(candidates)[2])} m | não aplicado')
             if len(valid)>1:
                 emit(f'Menor razão máxima lado/altura | grid_shift = {list(min(valid)[3])} m')
     emit('Comparação geométrica apenas. Não comprova convergência. Configuração preservada.')

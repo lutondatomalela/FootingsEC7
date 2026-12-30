@@ -27,6 +27,8 @@ class SectionField:
                 or not np.isfinite(np.r_[xy.ravel(),h,st.ravel(),origin,angle_deg,nominal_h]).all()):
             raise ValueError('Invalid section field')
         self.cells=s.polygons(xy[faces]);self.tree=s.STRtree(self.cells)
+        if np.any(s.area(self.cells)<=0):
+            raise ValueError('Degenerate section element')
         self.local=local_stress(st.mean(2),angle_deg)
         self.extra=abs(self.local[:,:,:3])*abs(h-nominal_h)[None,:,None]/2
         self.origin=np.asarray(origin,float);a=np.deg2rad(angle_deg)
@@ -41,9 +43,11 @@ class SectionField:
         ii=self.tree.query(line,predicate='intersects');ll=s.length(s.intersection(self.cells[ii],line));nz=ll>1e-9;ii,ll=ii[nz],ll[nz]
         if not len(ii) or ll.sum()<line.length-1e-4:
             raise ValueError('Cut coverage incomplete')
+        # A gap can exactly cancel an overlap in the sum of the lengths.
+        covered=s.union_all(s.intersection(self.cells[ii],line)).length
+        if covered<line.length-1e-4:
+            raise ValueError('Cut coverage incomplete despite overlapping traces')
         if ll.sum()>line.length+1e-4:
-            if s.union_all(s.intersection(self.cells[ii],line)).length<line.length-1e-4:
-                raise ValueError('Cut coverage incomplete despite overlapping traces')
             raise CutOverlapError('Cut has multiple element traces')
         av=np.einsum('ctk,t->ck',self.local[:,ii,:],ll/ll.sum())
         av[:,2]=np.einsum('ct,t->c',abs(self.local[:,ii,2]),ll/ll.sum())

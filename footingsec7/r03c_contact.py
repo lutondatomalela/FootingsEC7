@@ -89,15 +89,31 @@ class ContactSystem:
         norm=np.linalg.norm(self.residual(u,f))
         for it in range(70):
             if norm<tol: break
-            try: delta=la.splu(self.tangent(u)).solve(-self.residual(u,f))
-            except RuntimeError: break
-            if not np.all(np.isfinite(delta)) or np.max(abs(delta))>1e3: break
-            alpha=1.
-            for _ in range(15):
-                trial=u+alpha*delta; n1=np.linalg.norm(self.residual(trial,f))
-                if n1<norm*(1-1e-5*alpha) or n1<tol: break
-                alpha*=.5
-            else: break
+            rhs=-self.residual(u,f)
+            # Fully sliding contacts can lose tangential stiffness in the
+            # slip direction. Retry a stalled Newton step with the existing
+            # elastic factorization, always testing the true contact residual.
+            accepted=False
+            for retry in (False,True):
+                if retry:
+                    _,_,w,_,ratio,_=self.contact(u)
+                    if not np.any((w<0)&(ratio<1-1e-10)):
+                        break
+                    delta=self.lu.solve(rhs)
+                else:
+                    try: delta=la.splu(self.tangent(u)).solve(rhs)
+                    except RuntimeError: continue
+                if not np.all(np.isfinite(delta)) or np.max(abs(delta))>1e3:
+                    continue
+                alpha=1.
+                for _ in range(15):
+                    trial=u+alpha*delta; n1=np.linalg.norm(self.residual(trial,f))
+                    if n1<norm*(1-1e-5*alpha) or n1<tol:
+                        accepted=True
+                        break
+                    alpha*=.5
+                if accepted: break
+            if not accepted: break
             u=trial; norm=n1
         if not np.isfinite(norm) or norm>=max(1e-5,1e-7*np.linalg.norm(f)):
             raise RuntimeError('Contact did not converge')

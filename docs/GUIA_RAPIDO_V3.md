@@ -1,6 +1,6 @@
 # FootingsEC7 — Guia rápido
 
-Aprenda a configurar, calcular e consultar os resultados de uma sapata isolada. Para informação complementar, consulte o [manual de utilização](../MANUAL_R03C.md). O exemplo foi preparado para a versão 3.0.0.
+Aprenda a configurar, calcular e consultar os resultados de uma sapata isolada. Para informação complementar, consulte o [manual de utilização](../MANUAL_R03C.md). Consulte também o [manual ilustrado da versão 3.5.0](FootingsEC7_Manual_Utilizacao_v3.5.0_Rev07.pdf).
 
 ## 1. Instalação
 
@@ -52,6 +52,6 @@ O programa gera:
 
 ## 6. Limitações
 
-A v3.0.0 fornece análise elástica e triagens simplificadas; não certifica DA1 nem a aprovação regulamentar EC2/EC7. Os diagnósticos de punçoamento e regiões D dependem da configuração e não constituem demonstração integral. Amarrações, sobreposições, arranques, compatibilidade executiva integral e dimensionamento resistente das vigas estão fora do âmbito R03C. Cabe ao projetista verificar as ações, hipóteses, resistência do terreno, assentamentos e pormenorização.
+A análise elástica e as triagens simplificadas exigem verificação complementar do projetista. Os diagnósticos de punçoamento e regiões D dependem da configuração e não constituem demonstração integral. Amarrações, sobreposições, arranques, compatibilidade executiva integral e dimensionamento integral das vigas exigem verificações próprias. Cabe ao projetista verificar as ações, hipóteses, resistência do terreno, assentamentos e pormenorização.
 
 [Descarregar a versão atual](https://github.com/lutondatomalela/FootingsEC7/releases/latest) · [Documentação](README.md)

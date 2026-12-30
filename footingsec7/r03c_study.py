@@ -61,6 +61,8 @@ def run_study(project,settings,progress=None,*,status=None):
     if status:
         for notice in notices:
             status(notice)
+    from .r03c_contact_retry import solve_level
+    recovery=[]
     component_cache={}
     analysis_start=perf_counter()
     levels=settings['mesh_sets']
@@ -68,7 +70,11 @@ def run_study(project,settings,progress=None,*,status=None):
         if status:
             status(f'Malha {index}/{len(levels)} | {name}')
         opts=[MeshOptions(tuple(x['names']),x['step'],tuple(x.get('grid_shift',(0,0))),x.get('refinement_wkt'),x.get('single_divisions',12),tuple(x.get('recovery_cases',[0]))) for x in rows]
-        analyses[name]=_analyze_project(project,opts,cache=component_cache,workers=settings.get("workers",1),elu_selection=settings['elu_selection'],fill_thickness_cap_m=settings['fill_thickness_cap_m'],standalone_properties=props,progress=progress)
+        def solve(selected):
+            return _analyze_project(project,selected,cache=component_cache,workers=settings.get("workers",1),elu_selection=settings['elu_selection'],fill_thickness_cap_m=settings['fill_thickness_cap_m'],standalone_properties=props,progress=progress)
+        analyses[name]=solve_level(solve,opts,rows,name,recovery,status)
+    for event in recovery:
+        notices.append(f"Malha {event['level']} | {', '.join(event['group'])} | contacto sem convergência em {event['failed']} m | tentativa em {event['retry']} m. Rever sensibilidade da malha.")
     if status:
         status(f'Análise de todas as malhas concluída em {perf_counter()-analysis_start:.2f} s')
     if not analyses:raise ValueError('Explicit mesh sets required')
@@ -139,7 +145,12 @@ def run_study(project,settings,progress=None,*,status=None):
     visuals=prepare_visuals(plan,analyses,regions,patches,mesh_label=settings.get('report_mesh_label'))
     action_basis=next(iter(analyses.values()))
     parameters={'Combinações ELU': 'C1/C2 importadas separadamente' if action_basis['policy']=='R03C_EXPLICIT_IMPORTED_C1_C2' else 'ELU genéricas reutilizadas em C1/C2','fck (MPa)':fck,'fyk (MPa)':fyk,'fcd (MPa)':mat.fcd,'fyd (MPa)':mat.fyd,'E concreto - secção (MPa)':mat.E,'Es (MPa)':mat.Es,'fct (MPa)':mat.fct,'Peso volúmico betão (kN/m3)':g['gamma_concrete'],'Peso volúmico aterro (kN/m3)':g['gamma_backfill'],'Atrito mu (hipótese)':soil['mu'],'kt (kN/m3)':soil['kt_kN_m3'],'Profundidade D (m)':g['D'],'Limite de espessura para aterro (m)':settings['fill_thickness_cap_m'],**limits}
-    return dict(program_version=VERSION,action_basis=dict(policy=action_basis['policy'],declared_generation_reference=action_basis['action_generation_reference'],independent_da1_verified=False),generated_at=datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC'),visuals=visuals,parameters=parameters,variant_catalogue=design['variant_catalogue'],project_name=project.get('project_name',''),author=project.get('author',''),scope=SCOPE,design_eligible=False,da1_qualified=False,summary=summary,quantities=quantities,regions=region_summary,local=local,pending=notices+['DA1 e resistência do terreno: dependem da proveniência das ações e parâmetros fornecidos','Punçoamento e regiões D: diagnóstico simplificado quando configurado','Excluídos: amarrações, sobreposições, arranques, compatibilidade executiva e validação integral das vigas','Validação e aprovação do projeto: responsabilidade do projetista'])
+    from .r03c_mesh_peaks import mesh_peaks
+    peaks=mesh_peaks(analyses)
+    if peaks:
+        notices.append('Picos locais de casca — compare o mesmo caso e secção em várias malhas. '
+                       'Um pico isolado não demonstra singularidade. Consulte Picos locais no HTML ou Excel.')
+    return dict(mesh_peaks=peaks,contact_recovery=recovery,program_version=VERSION,action_basis=dict(policy=action_basis['policy'],declared_generation_reference=action_basis['action_generation_reference'],independent_da1_verified=False),generated_at=datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC'),visuals=visuals,parameters=parameters,variant_catalogue=design['variant_catalogue'],project_name=project.get('project_name',''),author=project.get('author',''),scope=SCOPE,design_eligible=False,da1_qualified=False,summary=summary,quantities=quantities,regions=region_summary,local=local,pending=notices+['DA1 e resistência do terreno: dependem da proveniência das ações e parâmetros fornecidos','Punçoamento e regiões D: diagnóstico simplificado quando configurado','Excluídos: amarrações, sobreposições, arranques, compatibilidade executiva e validação integral das vigas','Validação e aprovação do projeto: responsabilidade do projetista'])
 
 
 def _json_value(v):
@@ -182,6 +193,7 @@ def tables(data):
     for key,rows in [('Corte B',shear),('Interfaces',a),('Punçoamento',contours)]:
         if len(rows)>1:out[key]=rows
     if data['summary'].get('beam_nm'):
+        from .r03c_beam_summary import attempt_status,biaxial_ok,service_summary
         nm=[['Viga','Candidato','As por face (mm²)','Eixo à face (mm)','Estados','Fora do domínio',
              'Caso','Variante','Malha','x (m)','N (kN)','My (kNm)','MR(N) (kNm)','|My|/MR(N)','Triagem N–My','As sup. (mm²)','As inf. (mm²)','Passo sup. (mm)','Passo inf. (mm)']]
         for name,beam in data['summary']['beam_nm'].items():
@@ -203,10 +215,8 @@ def tables(data):
             search=beam.get('search')
             if not search:continue
             for trial in search['attempts']:
-                state={'limit_reached':'Limite de tentativas atingido','exhausted':'Catálogo esgotado',
-                       'screening_only':'Não selecionada'}[search['status']]
                 attempts.append([name,trial['label'],', '.join(trial['failures']),
-                    'Selecionada para triagem' if trial['label']==search['selected'] else state,
+                    attempt_status(beam,trial),
                     'N–My–Mz dispensado após rejeição em ELS' if trial.get('biaxial_skipped') else '',
                     ' / '.join(trial.get('details',[]))])
         if len(attempts)>1:out['Vigas Seleção']=attempts
@@ -274,7 +284,7 @@ def tables(data):
             actions=t.get('actions',{})
             ev=check.get('evidence') or {}
             status=check.get('reason') or ('Equilíbrio nas secções avaliadas' if
-                check['status']=='sampled_equilibrium' else 'Não demonstrado')
+                biaxial_ok(check) else 'Não demonstrado')
             biax.append([name,status,check['checked'],check['unresolved'] if check['checked'] else None,
                          *(t.get(k) for k in ('case','variant','mesh','x_m')),actions.get('N'),
                          actions.get('My'),check.get('My_adjusted_kNm'),actions.get('Mz'),
@@ -288,18 +298,31 @@ def tables(data):
         for name,beam in data['summary']['beam_nm'].items():
             service=beam.get('service')
             if not service:continue
-            if not service['checks']:
-                sls.append([name]+[None]*13+[service['reason'],None])
-            for c in service['checks'].values():
-                r=c['trace']
+            if service_summary(service)[0]=='not_assessed':
+                sls.append([name]+[None]*13+[service.get('reason') or 'Triagem ELS incompleta',None])
+            for c in (service.get('checks') or {}).values():
+                r=c.get('trace') or {}
+                if c.get('check') not in labels or c.get('face') not in ('top','bottom'):
+                    continue
+                value,limit=c.get('value'),c.get('limit')
+                valid=all(type(v) in (float,int) and np.isfinite(v) for v in (value,limit)) and value>=0 and limit>0
+                ratio=value/limit if valid else None
                 sls.append([name,'Superior' if c['face']=='top' else 'Inferior',labels[c['check']],
-                    c['value'],c['limit'],'mm' if c['check']=='wk_QP' else 'MPa',c['ratio'],
-                    r['case'],r['variant'],r['mesh'],r['x_m'],*(r['actions'][k] for k in ('N','My','Mz')),
-                    'Excede' if c['ratio']>1 else 'Dentro do limite uniaxial',
+                    value,limit,'mm' if c['check']=='wk_QP' else 'MPa',ratio,
+                    r.get('case'),r.get('variant'),r.get('mesh'),r.get('x_m'),*((r.get('actions') or {}).get(k) for k in ('N','My','Mz')),
+                    'Por avaliar' if not valid else 'Excede' if ratio>1 else 'Dentro do limite uniaxial',
                     ('Duas camadas. Taxa com aço exterior e sem tração do betão' if c.get('method')
                      else 'Camada única') if c['check']=='wk_QP' else None])
         if len(sls)>1:out['Vigas ELS']=sls
+    if data.get('mesh_peaks'):
+        out['Picos locais']=[['Grupo','Malha','Triângulos','Caso','Classe','Variante','Componente',
+            'Pico absoluto com sinal','Unidade','Triângulo','Ponto','X centroide (m)','Y centroide (m)','Contacto'],
+            *[[', '.join(a['group']),a['mesh'],a['triangles'],a['case'],a['kind'],a['variant'],a['component'],
+               a['signed'],a['unit'],a['triangle'],a['point'],a['center_x_m'],a['center_y_m'],
+               'Tolerância alargada' if a['relaxed'] else 'Tolerância normal'] for a in data['mesh_peaks']]]
     out['Condicionantes']=[['Fundação','Classe','Unidade','Máximo','Limite adotado','Utilização','Caso','Variante','Malha'],*governing_rows(data['summary'])]
+    from .r03c_contact_retry import diagnostics
+    out['Diagnóstico']=diagnostics(data)
     out.update({'Âmbito':[['Nota'],[data['scope']],*[[x] for x in data['pending']]]});return out
 
 
@@ -320,6 +343,9 @@ def write_outputs(data,destination):
 
 def _write_reports(data,dest):
     dest.mkdir(parents=True,exist_ok=False)
+    if data['summary'].get('beams'):
+        from .r03c_beam_summary import review
+        data=dict(data,beam_review=review(data['summary']))
     (dest/'R03C_resultados.json').write_text(json.dumps(_json_value(data),ensure_ascii=False,allow_nan=False,indent=2),encoding='utf-8')
     ts=tables(data)
     _write_html(data,ts,dest)

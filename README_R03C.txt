@@ -1,32 +1,39 @@
-FOOTINGSEC7 v3.1.0 | R03C
+FootingsEC7 v3.5.0 | Windows x64
 
-Distribuição Windows x64. O executável é um lançador, não um binário
-autónomo. Python 3.12 x64 e OpenSeesPy são instalados separadamente.
+Análise de fundações superficiais e vigas de equilíbrio
+Versão 3.5.0 para Windows de 64 bits.
 
-1. Extrair o ZIP integralmente para uma pasta nova.
-2. Instalar Python 3.12 x64 e Microsoft Visual C++ Redistributable x64.
-3. Executar Instalar_FootingsEC7_Windows.bat.
-4. Executar Instalar_OpenSeesPy_Windows.bat e aceitar os termos aplicáveis.
-5. Abrir FootingsEC7.exe para editar o cadastro, importar reações e guardar
-   o projeto. No menu Ficheiro, selecionar Estudo integrado R03C.
-   Em alternativa, Iniciar_R03C_Windows.bat abre diretamente a janela R03C.
-6. Selecionar o projeto e Criar / editar... para gerar e rever parâmetros.
-   Guardar configuração, escolher nova pasta de resultados e calcular.
+INSTALAÇÃO
 
-Exemplo: examples/synthetic-project.json e examples/synthetic-settings.json.
-Consultar MANUAL_R03C.md para parâmetros, configurações e limitações.
-A edição de JSON à mão não é necessária. Os valores do exemplo não são
-parâmetros recomendados para qualquer obra.
+1. Extraia o conteúdo do ZIP para uma pasta nova. Mantenha o executável
+   e os restantes ficheiros na mesma pasta.
+2. Instale Python 3.12 x64 e Microsoft Visual C++ Redistributable x64.
+3. Com acesso à Internet, execute Instalar_FootingsEC7_Windows.bat.
+4. Abra FootingsEC7.exe para editar o projeto e importar reações.
+5. Para calcular o estudo integrado, feche o programa e execute
+   Instalar_OpenSeesPy_Windows.bat. Leia os termos do motor e prossiga
+   apenas se os aceitar. Volte a abrir o programa.
 
-ÂMBITO
-Análise MEF elástica, contacto unilateral, flexão composta, ELS, corte B e
-diagnósticos simplificados de punçoamento e regiões D quando configurados.
-Em Vigas…, configurar a triagem preliminar das armaduras. Rever as hipóteses
-no manual. Ficam por verificar as amarrações, as sobreposições, os arranques
-e a compatibilidade executiva. A tensão admissível não demonstra DA1.
-A versão do software não constitui aprovação regulamentar de um projeto.
-O projetista valida os dados, modelos, resultados e hipóteses.
+PRIMEIRO CÁLCULO
 
-Não são redistribuídas wheels, DLL do motor ou dados reais de projetos.
-BUILD.json identifica o commit; SHA256SUMS.txt permite verificar integridade.
-Repositório: https://github.com/lutondatomalela/FootingsEC7
+Em Ficheiro > Estudo integrado R03C, escolha os ficheiros da pasta examples.
+
+  Projeto JSON              synthetic-project.json
+  Configuração R03C JSON    synthetic-settings.json
+
+Selecione a pasta onde pretende criar o estudo. Mantenha o nome proposto
+para a nova subpasta. Clique em Calcular e exportar. Na Síntese HTML,
+confirme a pressão máxima CAR da sapata P, aproximadamente 72,52 kPa.
+
+O exemplo ilustra o procedimento. Defina os parâmetros de cada obra com
+base nos respetivos elementos de projeto e na caracterização do terreno.
+
+CONSULTA E AJUDA
+
+Consulte MANUAL_R03C.md para interpretar as unidades, as combinações,
+os mapas de cálculo e as limitações das verificações. Se o motor não
+arrancar, execute Diagnosticar_OpenSeesPy_Windows.bat.
+
+A triagem de armaduras exige revisão pelo projetista. Verifique em separado
+as amarrações, sobreposições, arranques e compatibilidade entre armaduras.
+A pressão admissível por si só não demonstra a abordagem de cálculo DA1.

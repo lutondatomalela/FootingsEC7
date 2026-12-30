@@ -94,9 +94,12 @@ def _geometry(mesh:Mesh3D,k:int,column_b:float,column_l:float,cover:float)->tupl
     db=ux*eb[0]+uy*eb[1]
     dl=ux*el[0]+uy*el[1]
     distances=[]
+    inset=[]
     for p,u,span in ((sb,db,mesh.pads[k].B),(sl,dl,mesh.pads[k].L)):
         if abs(u)>1e-12:
-            distances.append((span-p)/u if u>0 else -p/u)
+            gap=span-p if u>0 else p
+            distances.append(gap/abs(u))
+            inset.append((gap-cover)/abs(u))
     if not distances:raise ValueError('Zona D: direção de viga degenerada.')
     edge_distance=min(distances)
     if edge_distance<=0 or sb<=0 or sl<=0 or sb>=mesh.pads[k].B or sl>=mesh.pads[k].L:
@@ -104,7 +107,13 @@ def _geometry(mesh:Mesh3D,k:int,column_b:float,column_l:float,cover:float)->tupl
     half_projected=(abs(db)*column_b+abs(dl)*column_l)/2.
     # Não contar comprimento dentro da projeção do pilar, nem o recobrimento.
     overhang=max(0.,edge_distance-half_projected)
-    usable=max(0.,overhang-cover)
+    # O recobrimento mede-se na normal de cada face. O bordo
+    # condicionante pode mudar ao recuar o contorno da sapata.
+    usable=max(0.,min(inset)-half_projected)
+    start_b=sb+db*half_projected
+    start_l=sl+dl*half_projected
+    if min(start_b,start_l,mesh.pads[k].B-start_b,mesh.pads[k].L-start_l)<cover-1e-12:
+        usable=0.
     return 1000*overhang,1000*usable
 
 

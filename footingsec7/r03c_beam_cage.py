@@ -2,7 +2,7 @@
 from math import pi, sqrt, hypot
 
 
-def screen_cage(rows,dims,section,cfg,mat,fck,fyk,vt):
+def screen_cage(rows,dims,section,cfg,mat,fck,fyk,vt,*,fixed_side=None):
     b,h=dims[1]*1000,dims[2]*1000
     dia=cfg['stirrup_mm']
     cover=cfg['cover_mm']
@@ -43,79 +43,101 @@ def screen_cage(rows,dims,section,cfg,mat,fck,fyk,vt):
                 for face in faces:
                     if 'layers' not in face:
                         continue
-                    outer,inner=face['layers']
-                    d=inner['diameter_mm']
-                    dx=(d-phi)/2+(outer['count']-inner['count'])*outer['pitch_mm']/2
-                    required=max(cfg.get('min_pitch_mm',100),(d+phi)/2+max(20,d,phi,cfg['aggregate_mm']+5))
-                    if any(hypot(dx,inner['axis_mm']-outer['axis_mm']-i*pitch)<required for i in range(1,n+1)):
-                        clash=True
-                        break
+                    outer,*inner_rows=face['layers']
+                    for inner in inner_rows:
+                        d=inner['diameter_mm']
+                        dx=(d-phi)/2+(outer['count']-inner['count'])*outer['pitch_mm']/2
+                        required=max(cfg.get('min_pitch_mm',100),(d+phi)/2+max(20,d,phi,cfg['aggregate_mm']+5))
+                        if any(hypot(dx,inner['axis_mm']-outer['axis_mm']-i*pitch)<required for i in range(1,n+1)):
+                            clash=True
+                            break
                 if clash:continue
                 area=n*pi*phi**2/4
                 gap=max(phi,top['diameter_mm'],bot['diameter_mm'])
                 if (need<=area<=.04*b*h and pitch-gap>=max(20,gap,cfg['aggregate_mm']+5)
                         and pitch<=350):
                     sides.append((phi==32,area,n,phi,pitch))
-    layout=None
-    if sides:
-        _,area,n,phi,pitch=min(sides)
-        layout=dict(count=n,diameter_mm=phi,pitch_mm=pitch,area_mm2=area)
-        if any('layers' in face for face in faces):
-            layout['start_axis_mm']=top['axis_mm']
-    issues=[]
-    if need and not layout:issues.append('Sem solução lateral no catálogo')
-    if strut['ratio']>1:issues.append('Interação das escoras superior a 1')
-    max_pitch=min(vt['max_pitch_mm'],.75*dy if active_y else 200)
-    def legs(direction,depth,width,extent,available):
-        options=[]
-        for n in counts:
-            if n>available or extent/(n-1)>min(.75*depth,600):continue
-            if n>2:
-                if n!=available:continue
-                if direction=='sz' and (top['count']!=bot['count'] or top['axis_mm']!=bot['axis_mm']):continue
-                first=axis-cover-dia/2
-                if direction=='sy':
-                    spacing=span/(n-1)+first
-                else:
-                    spacing=top['pitch_mm']+first
-                if n==3:
-                    # Tangent to the centre bar, not coincident with its axis.
-                    phi=top['diameter_mm'] if direction=='sz' else layout['diameter_mm']
-                    offset=(phi+dia)/2
-                    spacing+=offset
-                    if extent/2-offset-dia<max(20,dia,cfg['aggregate_mm']+5):continue
-                if spacing>min(.75*depth,600):continue
-            def required(s):
-                # Full torsion flow on each outer leg plus equal share of shear.
-                return max(.08*sqrt(fck)*width/(fyk*n),s[direction]/n+s['flow'])
-            governing=max(states,key=required)
-            options.append((n,required(governing),governing))
-        return options
-    vertical=legs('sz',dz,b,b-2*cover-dia,min(top['count'],bot['count']))
-    horizontal=legs('sy',dy,h,h-2*cover-dia,2+(layout['count'] if layout else 0)) if active_y else [
-        (2,max(s['flow'] for s in states),max(states,key=lambda s:s['flow']))]
-    choices=[]
-    for step in (200,175,150,125,100):
-        if step>max_pitch or step-dia<max(20,dia,cfg['aggregate_mm']+5):continue
-        provided=pi*dia**2/(4*step)
-        for nv,rv,gv in vertical:
-            for nh,rh,gh in horizontal:
-                if provided>=max(rv,rh):
-                    choices.append(((nv*h+nh*b)/step,-step,nv,nh,rv,rh,gv,gh))
-    links=None
-    if not vertical:issues.append('Sem ramos verticais compatíveis com os varões e o afastamento')
-    if not horizontal:issues.append('Sem ramos horizontais compatíveis com os varões e o afastamento')
-    if not choices and vertical and horizontal:
-        issues.append('Sem passo admissível para a armadura transversal necessária')
-    if not issues:
-        _,neg,nv,nh,rv,rh,gv,gh=min(choices,key=lambda p:p[:4])
-        links=dict(vertical=nv,horizontal=nh,pitch_mm=-neg,diameter_mm=dia,
-                   vertical_required_per_leg_mm2_m=rv*1000,horizontal_required_per_leg_mm2_m=rh*1000,
-                   vertical_state=gv,horizontal_state=gh,
-                   inner_tie_vertical=nv==3,inner_tie_horizontal=nh==3)
-        if nv==3:
-            links['vertical_gap_mm']=(b-2*cover-dia+top['diameter_mm']+dia)/2
-        if nh==3:
-            links['horizontal_gap_mm']=span/2+axis-cover+layout['diameter_mm']/2
-    return dict(design_eligible=False,side=layout,side_state=side,links=links,issues=issues,
-                strut=strut,VyRd_max_kN=vymax,detailing_pending=True)
+    # A smaller steel area may preclude an intermediate horizontal leg.
+    # Retain catalogue preferences, but rank only constructible link layouts.
+    def check_layout(candidate):
+        layout=None
+        if candidate is not None:
+            _,area,n,phi,pitch=candidate
+            layout=dict(count=n,diameter_mm=phi,pitch_mm=pitch,area_mm2=area)
+            if any('layers' in face for face in faces):
+                layout['start_axis_mm']=top['axis_mm']
+        issues=[]
+        if need and not layout:issues.append('Sem solução lateral no catálogo')
+        if strut['ratio']>1:issues.append('Interação das escoras superior a 1')
+        max_pitch=min(vt['max_pitch_mm'],.75*dy if active_y else 200)
+        def legs(direction,depth,width,extent,available):
+            options=[]
+            for n in counts:
+                if n>available or extent/(n-1)>min(.75*depth,600):continue
+                if n>2:
+                    if n!=available:continue
+                    if direction=='sz' and (top['count']!=bot['count'] or top['axis_mm']!=bot['axis_mm']):continue
+                    first=axis-cover-dia/2
+                    if direction=='sy':
+                        spacing=span/(n-1)+first
+                    else:
+                        spacing=top['pitch_mm']+first
+                    if n==3:
+                        # Tangent to the centre bar, not coincident with its axis.
+                        phi=top['diameter_mm'] if direction=='sz' else layout['diameter_mm']
+                        offset=(phi+dia)/2
+                        spacing+=offset
+                        if extent/2-offset-dia<max(20,dia,cfg['aggregate_mm']+5):continue
+                    if spacing>min(.75*depth,600):continue
+                def required(s):
+                    # Full torsion flow on each outer leg plus equal share of shear.
+                    return max(.08*sqrt(fck)*width/(fyk*n),s[direction]/n+s['flow'])
+                governing=max(states,key=required)
+                options.append((n,required(governing),governing))
+            return options
+        vertical=legs('sz',dz,b,b-2*cover-dia,min(top['count'],bot['count']))
+        horizontal=legs('sy',dy,h,h-2*cover-dia,2+(layout['count'] if layout else 0)) if active_y else [
+            (2,max(s['flow'] for s in states),max(states,key=lambda s:s['flow']))]
+        choices=[]
+        for step in (200,175,150,125,100):
+            if step>max_pitch or step-dia<max(20,dia,cfg['aggregate_mm']+5):continue
+            provided=pi*dia**2/(4*step)
+            for nv,rv,gv in vertical:
+                for nh,rh,gh in horizontal:
+                    if provided>=max(rv,rh):
+                        choices.append(((nv*h+nh*b)/step,-step,nv,nh,rv,rh,gv,gh))
+        links=None
+        if not vertical:issues.append('Sem ramos verticais compatíveis com os varões e o afastamento')
+        if not horizontal:issues.append('Sem ramos horizontais compatíveis com os varões e o afastamento')
+        if not choices and vertical and horizontal:
+            issues.append('Sem passo admissível para a armadura transversal necessária')
+        if not issues:
+            _,neg,nv,nh,rv,rh,gv,gh=min(choices,key=lambda p:p[:4])
+            links=dict(vertical=nv,horizontal=nh,pitch_mm=-neg,diameter_mm=dia,
+                       vertical_required_per_leg_mm2_m=rv*1000,horizontal_required_per_leg_mm2_m=rh*1000,
+                       vertical_state=gv,horizontal_state=gh,
+                       inner_tie_vertical=nv==3,inner_tie_horizontal=nh==3)
+            if nv==3:
+                links['vertical_gap_mm']=(b-2*cover-dia+top['diameter_mm']+dia)/2
+            if nh==3:
+                links['horizontal_gap_mm']=span/2+axis-cover+layout['diameter_mm']/2
+        return dict(design_eligible=False,side=layout,side_state=side,links=links,issues=issues,
+                    strut=strut,VyRd_max_kN=vymax,detailing_pending=True)
+
+    if fixed_side is not None:
+        count,diameter=fixed_side
+        if type(count)!=int or count<1 or type(diameter)!=int or diameter<1:
+            raise ValueError('Invalid fixed lateral layout')
+        sides=[s for s in sides if s[2:4]==(count,diameter)]
+        if not sides:
+            raise ValueError('Fixed lateral layout unavailable')
+    first = None
+    for candidate in sorted(sides) or [None]:
+        result = check_layout(candidate)
+        if result['links'] is not None:
+            return result
+        if first is None:
+            first = result
+        if strut['ratio'] > 1 or not active_y:
+            break
+    return first

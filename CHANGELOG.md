@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.5.0 — Editor, resultados e ligações oblíquas
+
+- A triagem da amarração reta nas ligações de duas sapatas considera o recobrimento perpendicular a cada face, incluindo quando muda o bordo condicionante. Reveja as ligações oblíquas avaliadas anteriormente.
+- A disponibilidade geométrica ao longo do eixo não comprova a amarração de cada varão.
+- O editor pede confirmação antes de descartar alterações e conserva os dados se a gravação falhar.
+- A importação de reações reduz a memória utilizada e evita uma segunda leitura de folhas Excel sem dimensões declaradas no formato suportado.
+- A síntese de vigas distingue resultados incompletos, critérios excedidos e pesquisa sem seleção.
+- Os relatórios identificam a origem dos picos locais e conservam o sinal dos esforços. A tabela de picos serve para diagnóstico.
+- A verificação da capacidade de carga não drenada interrompe o cálculo fora do domínio da expressão de inclinação.
+
 ## 3.1.0 — Triagem de vigas de equilíbrio
 
 - Consulta da triagem de vigas e das alternativas rejeitadas na janela de resultados.
